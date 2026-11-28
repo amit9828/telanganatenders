@@ -168,9 +168,155 @@ export default function ClientDashboard() {
   const [clientStats, setClientStats] = useState({ recommended: 0, participated: 0, suggested: 0, ongoing: 0, won: 0, lost: 0, revenue: 0 });
   const [wonBids, setWonBids] = useState([]);
   const [workflowJobs, setWorkflowJobs] = useState([]);
+  const [otpJob, setOtpJob] = useState(null);
+  const [otpMaskedEmail, setOtpMaskedEmail] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpSeconds, setOtpSeconds] = useState(0);
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpVerifying, setOtpVerifying] = useState(false);
+  const [otpError, setOtpError] = useState('');
+  const [otpMailFailed, setOtpMailFailed] = useState(false);
+  const receiptOtpOpened = useRef('');
   const [brandSettings, setBrandSettings] = useState({});
 
   const [submittingLead, setSubmittingLead] = useState('');
+
+  const receiptCooldownSeconds = (job) => {
+    const sent = job?.receipt_otp_last_sent_at ? new Date(job.receipt_otp_last_sent_at).getTime() : 0;
+    if (!sent || Number.isNaN(sent)) return 0;
+    return Math.max(0, Math.ceil((60000 - (Date.now() - sent)) / 1000));
+  };
+
+  const clearVerifyReceiptQuery = () => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has('verify_receipt')) return;
+    params.delete('verify_receipt');
+    const query = params.toString();
+    const path = window.location.pathname;
+    window.history.replaceState(window.history.state, '', query ? `${path}?${query}` : path);
+  };
+
+  const requestReceiptOtp = async (job) => {
+    setOtpSending(true);
+    setOtpError('');
+    try {
+      const res = await fetch(`/api/workflow/jobs/${job._id}/receipt-otp/send`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { ...clientHeaders(), 'Content-Type': 'application/json' },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 429) {
+        const match = String(data.error || '').match(/(\d+)/);
+        setOtpSeconds(match ? Number(match[1]) : 60);
+        setOtpMaskedEmail((prev) => prev || 'your registered email');
+        setOtpMailFailed(false);
+        return;
+      }
+      if (!res.ok) {
+        setOtpMailFailed(true);
+        setOtpError(data.error || 'Could not send the verification email.');
+        return;
+      }
+      setOtpMailFailed(false);
+      setOtpMaskedEmail(data.masked_email || 'your registered email');
+      setOtpSeconds(Number(data.cooldown_seconds) || 60);
+    } catch (err) {
+      setOtpMailFailed(true);
+      setOtpError(err?.message || 'Could not send the verification email.');
+    } finally {
+      setOtpSending(false);
+    }
+  };
+
+  const openReceiptOtp = (job) => {
+    if (!job || isStaffPreview) return;
+    setOtpJob(job);
+    setOtpCode('');
+    setOtpError('');
+    setOtpMailFailed(false);
+    const left = receiptCooldownSeconds(job);
+    if (left > 0) {
+      setOtpSeconds(left);
+      setOtpMaskedEmail('your registered email');
+      return;
+    }
+    setOtpMaskedEmail('');
+    setOtpSeconds(0);
+    requestReceiptOtp(job);
+  };
+
+  const closeReceiptOtp = () => {
+    setOtpJob(null);
+    setOtpCode('');
+    setOtpError('');
+    setOtpSending(false);
+    setOtpVerifying(false);
+    clearVerifyReceiptQuery();
+  };
+
+  const verifyReceiptOtp = async () => {
+    if (!otpJob) return;
+    const code = String(otpCode || '').replace(/\D/g, '').slice(0, 6);
+    if (code.length !== 6) {
+      setOtpError('Enter the 6-digit verification code.');
+      return;
+    }
+    setOtpVerifying(true);
+    setOtpError('');
+    try {
+      const res = await fetch(`/api/workflow/jobs/${otpJob._id}/receipt-otp/verify`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { ...clientHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ otp: code }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setOtpMailFailed(false);
+        setOtpError(data.error || 'Verification failed.');
+        return;
+      }
+      const verified = data.job || {
+        ...otpJob,
+        receipt_verification_status: 'VERIFIED',
+        receipt_verified_at: new Date().toISOString(),
+      };
+      setWorkflowJobs((prev) => prev.map((row) => (String(row._id) === String(verified._id) ? { ...row, ...verified } : row)));
+      setOtpJob(null);
+      setOtpCode('');
+      clearVerifyReceiptQuery();
+      toast.success('Receipt verified.');
+    } catch (err) {
+      setOtpError(err?.message || 'Verification failed.');
+    } finally {
+      setOtpVerifying(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!otpJob || otpSeconds <= 0) return undefined;
+    const timer = setInterval(() => {
+      setOtpSeconds((left) => (left > 0 ? left - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [otpJob, otpSeconds > 0]);
+
+  const verifyReceiptId = searchParams.get('verify_receipt') || '';
+  useEffect(() => {
+    if (!verifyReceiptId || isStaffPreview || !workflowJobs.length) return undefined;
+    if (receiptOtpOpened.current === verifyReceiptId) return undefined;
+    const job = workflowJobs.find((row) => String(row._id) === String(verifyReceiptId));
+    if (!job || job.receipt_otp_required !== true || job.receipt_verification_status !== 'PENDING') return undefined;
+    receiptOtpOpened.current = verifyReceiptId;
+    setActiveTab('dashboard');
+    openReceiptOtp(job);
+    const timer = setTimeout(() => {
+      document.getElementById(`receipt-job-${job._id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [verifyReceiptId, isStaffPreview, workflowJobs, setActiveTab]);
 
   useEffect(() => {
     setIsMounted(true);
@@ -1227,6 +1373,63 @@ if (userData && !session?.user?.is_bypass && gateStep !== 'billing' && userData.
     }
     return actions;
   };
+
+  const winsReceiptActions = (job) => {
+    const actions = clientWorkflowDocActions(job);
+    if (job?.receipt_otp_required !== true) return actions;
+    if (job.receipt_verification_status === 'VERIFIED') {
+      const when = job.receipt_verified_at ? new Date(job.receipt_verified_at).toLocaleString() : '';
+      actions.push({
+        label: when ? `Receipt Verified (OTP Audit Locked) · ${when}` : 'Receipt Verified (OTP Audit Locked)',
+        icon: 'eye',
+        disabled: true,
+      });
+      return actions;
+    }
+    if (job.receipt_verification_status !== 'PENDING') return actions;
+    actions.push({
+      label: 'Verify & Approve Receipt (Email OTP)',
+      icon: 'lock',
+      disabled: isStaffPreview,
+      onClick: () => openReceiptOtp(job),
+    });
+    if (isStaffPreview) {
+      actions.push({
+        label: 'Client must verify directly from their own login.',
+        disabled: true,
+      });
+    }
+    return actions;
+  };
+
+  const receiptOtpPanel = (job) => {
+    if (job?.receipt_otp_required !== true) return null;
+    if (job.receipt_verification_status === 'VERIFIED') {
+      const when = job.receipt_verified_at ? new Date(job.receipt_verified_at).toLocaleString() : '';
+      return (
+        <div className="px-1">
+          <Badge className="bg-emerald-100 text-emerald-800 border-0 text-[10px]">Receipt Verified (OTP Audit Locked)</Badge>
+          {when ? <p className="text-[10px] text-emerald-700 mt-1">{when}</p> : null}
+        </div>
+      );
+    }
+    if (job.receipt_verification_status !== 'PENDING') return null;
+    return (
+      <div className="px-1 space-y-1">
+        <Button
+          size="sm"
+          className="h-8 w-full bg-[#0A2647] hover:bg-[#144272] text-[11px]"
+          disabled={isStaffPreview}
+          onClick={() => openReceiptOtp(job)}
+        >
+          <ShieldCheck className="w-3 h-3 mr-1.5" /> Verify & Approve Receipt (Email OTP)
+        </Button>
+        {isStaffPreview ? (
+          <p className="text-[11px] text-amber-700">Client must verify directly from their own login.</p>
+        ) : null}
+      </div>
+    );
+  };
   const criticalAlerts = userData?.action_alerts?.filter(a => a?.subject && !a.subject.includes('Suggestion') && a.status !== 'Completed') || [];
   
   // 🚀 FIX: Automatically filter out payments that match a SUCCESS status in the main payments array
@@ -1707,7 +1910,7 @@ if (userData && !session?.user?.is_bypass && gateStep !== 'billing' && userData.
           {/* TAB 3: WINNING BIDS LEDGER */}
           {/* ============================================================================== */}
           <TabsContent value="wins" className="space-y-6">
-            <ClientWinningBoard jobs={Array.isArray(workflowJobs) ? workflowJobs : []} actionsFor={clientWorkflowDocActions} />
+            <ClientWinningBoard jobs={Array.isArray(workflowJobs) ? workflowJobs : []} actionsFor={winsReceiptActions} />
             <Card className="tender-shadow border-t-4 border-t-emerald-500">
               <CardHeader className="bg-emerald-50/50 border-b pb-4">
                 <CardTitle className="text-[#0A2647] flex items-center gap-2 text-lg"><Trophy className="w-5 h-5 text-emerald-600"/> Successful Bid Allocations</CardTitle>
@@ -1809,6 +2012,47 @@ if (userData && !session?.user?.is_bypass && gateStep !== 'billing' && userData.
               </DialogContent>
             </Dialog>
 
+            <Dialog open={Boolean(otpJob)} onOpenChange={(open) => { if (!open) closeReceiptOtp(); }}>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>Verify receipt</DialogTitle>
+                  <DialogDescription>
+                    Enter the 6-digit code sent to {otpMaskedEmail || 'your registered email'}.
+                  </DialogDescription>
+                </DialogHeader>
+                <div className="space-y-3">
+                  <Input
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    placeholder="6-digit code"
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(String(e.target.value || '').replace(/\D/g, '').slice(0, 6))}
+                  />
+                  {otpError ? <p className="text-sm text-red-600">{otpError}</p> : null}
+                  <div className="flex items-center justify-between gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={otpSending || otpSeconds > 0}
+                      onClick={() => otpJob && requestReceiptOtp(otpJob)}
+                    >
+                      {otpSending ? <Loader2 className="w-4 h-4 animate-spin" /> : otpSeconds > 0 ? `Resend OTP (${otpSeconds}s)` : 'Resend OTP'}
+                    </Button>
+                  {otpMailFailed ? (
+                    <Button type="button" variant="outline" disabled={otpSending} onClick={() => otpJob && requestReceiptOtp(otpJob)}>Retry</Button>
+                  ) : null}
+                  </div>
+                </div>
+                <DialogFooter>
+                  <Button variant="outline" onClick={closeReceiptOtp}>Cancel</Button>
+                  <Button className="bg-[#0A2647] hover:bg-[#144272]" disabled={otpVerifying || otpSending} onClick={verifyReceiptOtp}>
+                    {otpVerifying ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Verify OTP'}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+
             {/* Visual Stepper Logic UI */}
             <Card id="tracking-section" className={`tender-shadow transition-all duration-500 ${highlightedSection === 'tracking-section' ? 'ring-4 ring-blue-500 transform scale-[1.01]' : ''}`}>
               <CardHeader className="border-b pb-4 bg-slate-50">
@@ -1824,13 +2068,15 @@ if (userData && !session?.user?.is_bypass && gateStep !== 'billing' && userData.
                       {trackingJobs.map((job) => {
                         const stageLabel = clientTrackingStage(job);
                         return (
+                        <div key={job._id} id={`receipt-job-${job._id}`} className="flex flex-col gap-2">
                         <CompactTenderCard
-                          key={job._id}
                           job={stageLabel ? { ...job, display_status: stageLabel } : job}
                           showClientName={false}
                           progress={<TrackingProgressBar job={job} stages={CLIENT_TRACKING_ORDER} activeLabel={stageLabel} />}
                           actions={clientWorkflowDocActions(job)}
                         />
+                        {receiptOtpPanel(job)}
+                        </div>
                         );
                       })}
                     </div>
