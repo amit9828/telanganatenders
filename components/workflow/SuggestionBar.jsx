@@ -9,8 +9,10 @@ import { toast } from 'sonner';
 import { staffHeaders, staffPdfHref, openWorkflowFile } from '@/components/workflow/api';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { workflowFetch } from '@/components/workflow/api';
+import { jobMatchesBoardSearch } from '@/lib/bo-team';
 
 function fmtDate(value) {
   if (!value) return '—';
@@ -37,17 +39,19 @@ export default function SuggestionBar({
   const [sowByJob, setSowByJob] = useState({});
   const [sowJob, setSowJob] = useState(null);
   const [quotationRequired, setQuotationRequired] = useState(null);
+  const [query, setQuery] = useState('');
 
   const groups = useMemo(() => {
     const map = new Map();
-    for (const job of jobs) {
+    const visible = (jobs || []).filter((job) => jobMatchesBoardSearch(job, query));
+    for (const job of visible) {
       if (!job?.parked_client_email) continue;
       const key = String(job.parked_client_email).toLowerCase();
       if (!map.has(key)) map.set(key, { label: clientLabel(job), email: key, jobs: [] });
       map.get(key).jobs.push(job);
     }
     return [...map.values()].sort((a, b) => a.label.localeCompare(b.label));
-  }, [jobs]);
+  }, [jobs, query]);
 
   const openPdf = async (job) => {
     const tenderId = String(job.tender_id || '');
@@ -188,8 +192,14 @@ export default function SuggestionBar({
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
+        <Input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search by tender number or client..."
+          className="h-8 max-w-xs text-xs"
+        />
         {groups.length === 0 && (
-          <p className="text-sm text-slate-400 text-center py-10">No parked suggestions yet. Select a client and click Suggest on Live Tenders.</p>
+          <p className="text-sm text-slate-400 text-center py-10">{query.trim() ? 'No tender matches that search.' : 'No parked suggestions yet. Select a client and click Suggest on Live Tenders.'}</p>
         )}
         {groups.map((group) => (
           <div key={group.email} className="space-y-3">

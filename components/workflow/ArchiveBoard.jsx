@@ -1,6 +1,7 @@
 'use client';
 
 import CompactTenderCard from '@/components/workflow/CompactTenderCard';
+import ResultQuotes from '@/components/workflow/ResultQuotes';
 import { toast } from 'sonner';
 import { workflowFetch, openWorkflowFile } from '@/components/workflow/api';
 import { workflowDocActions, mdDeleteCardAction } from '@/components/workflow/jobDocActions';
@@ -29,14 +30,16 @@ export default function ArchiveBoard({ jobs = [], canDelete = false, onRefresh, 
       {jobs.length === 0 && <p className="text-sm text-slate-400">No archived jobs.</p>}
       <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
         {jobs.map((job) => (
-          <CompactTenderCard
-            key={job._id}
-            job={{ ...job, display_status: job.archive_reason || 'Lost' }}
-            actions={[
-              ...workflowDocActions(job, (docJob, slot) => openWorkflowFile(docJob._id, slot).catch((err) => toast.error(err.message || 'Could not open file'))),
-              canDelete && mdDeleteCardAction(job, deleteCard),
-            ].filter(Boolean)}
-          />
+          <div key={job._id} className="space-y-1">
+            <CompactTenderCard
+              job={{ ...job, display_status: job.archive_reason || 'Lost' }}
+              actions={[
+                ...workflowDocActions(job, (docJob, slot) => openWorkflowFile(docJob._id, slot).catch((err) => toast.error(err.message || 'Could not open file'))),
+                canDelete && mdDeleteCardAction(job, deleteCard),
+              ].filter(Boolean)}
+            />
+            <ResultQuotes job={job} />
+          </div>
         ))}
       </div>
     </div>

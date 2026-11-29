@@ -1,12 +1,13 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { toast } from 'sonner';
 import CompactTenderCard from '@/components/workflow/CompactTenderCard';
 import { workflowFetch, openWorkflowFile } from '@/components/workflow/api';
-import { groupBoQuotations, sortJobsByNearestClosingDate } from '@/lib/bo-team';
+import { groupBoQuotations, jobMatchesBoardSearch, sortJobsByNearestClosingDate } from '@/lib/bo-team';
 import { closingCountdown } from '@/lib/suggestion-policy';
 
 const WAITING = [
@@ -60,6 +61,7 @@ function WaitingCard({ job, bucket, badge }) {
 
 export default function QuotationReviewBoard({ jobs = [], onPatchJob, focus = 'review' }) {
   const [busyId, setBusyId] = useState('');
+  const [query, setQuery] = useState('');
   const [tab, setTab] = useState(focus);
   useEffect(() => { if (focus) setTab(focus); }, [focus]);
 
@@ -93,7 +95,8 @@ export default function QuotationReviewBoard({ jobs = [], onPatchJob, focus = 'r
     return send(job, 'bo_quote_renovate', form);
   };
 
-  const grouped = groupBoQuotations(jobs);
+  const visible = useMemo(() => (jobs || []).filter((job) => jobMatchesBoardSearch(job, query)), [jobs, query]);
+  const grouped = groupBoQuotations(visible);
   const groups = {
     review: sortJobsByNearestClosingDate(grouped.review),
     awaitingClient: sortJobsByNearestClosingDate(grouped.awaitingClient),
@@ -104,7 +107,15 @@ export default function QuotationReviewBoard({ jobs = [], onPatchJob, focus = 'r
 
   return (
     <div className="space-y-3">
-      <h3 className="font-bold text-[#0A2647]">Quotations</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-bold text-[#0A2647]">Quotations</h3>
+        <Input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search by tender number or client..."
+          className="h-8 max-w-xs text-xs"
+        />
+      </div>
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList className="flex flex-wrap h-auto">
           <TabsTrigger value="review" className="text-xs">BO Review ({rows.length})</TabsTrigger>

@@ -1,6 +1,7 @@
 'use client';
 
 import CompactTenderCard, { TrackingProgressBar } from '@/components/workflow/CompactTenderCard';
+import ResultQuotes from '@/components/workflow/ResultQuotes';
 import { groupJobsByClient } from '@/lib/bo-team';
 
 export default function WinningBidsBoard({
@@ -37,9 +38,11 @@ export default function WinningBidsBoard({
           )}
           actions={[...docActions, ...driveAction]}
         />
-        {price > 0 && (
-          <p className="px-1 text-xs font-semibold text-emerald-800">Winning price: ₹{price.toLocaleString('en-IN')}</p>
-        )}
+        {showClientName
+          ? <ResultQuotes job={job} />
+          : (price > 0 && (
+            <p className="px-1 text-xs font-semibold text-emerald-800">Winning price: ₹{price.toLocaleString('en-IN')}</p>
+          ))}
       </div>
     );
   };

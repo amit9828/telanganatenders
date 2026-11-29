@@ -15,7 +15,7 @@ import { workflowDocActions, mdDeleteCardAction } from '@/components/workflow/jo
 import { askDeleteReason, withDeleteReason } from '@/lib/delete-reason';
 import { canViewPrepFiles, prepLockLabel, viewerFromDesk } from '@/lib/prep-access';
 import { DESIGNATIONS, resolveStaffDesignation } from '@/lib/designations';
-import { MIN_PREP_FILES } from '@/lib/bo-team';
+import { jobMatchesBoardSearch, MIN_PREP_FILES } from '@/lib/bo-team';
 
 const STATUS_LABEL = {
   QUOTATION_REVIEW: 'Quotation Review',
@@ -139,6 +139,7 @@ function InternalTrackingBoard({
   const [submitterJob, setSubmitterJob] = useState(null);
   const [submitterId, setSubmitterId] = useState('');
   const [focusPrepId, setFocusPrepId] = useState('');
+  const [query, setQuery] = useState('');
   const boMembers = (team || []).filter((member) => resolveStaffDesignation(member) === DESIGNATIONS.BO_MEMBER);
 
   const applyResult = (job, data) => {
@@ -279,7 +280,8 @@ function InternalTrackingBoard({
     setBounceSlots([]);
   };
 
-  const sections = useMemo(() => partitionInternalJobs(jobs, desk, actorEmpId), [jobs, desk, actorEmpId]);
+  const visibleJobs = useMemo(() => (jobs || []).filter((job) => jobMatchesBoardSearch(job, query)), [jobs, query]);
+  const sections = useMemo(() => partitionInternalJobs(visibleJobs, desk, actorEmpId), [visibleJobs, desk, actorEmpId]);
 
   useEffect(() => {
     if (!focusPrepId) return undefined;
@@ -581,9 +583,17 @@ function InternalTrackingBoard({
 
   return (
     <div className="space-y-3">
-      <h3 className="font-bold text-[#0A2647]">Internal tracking</h3>
-      {jobs.length === 0 && <p className="text-sm text-slate-400">No jobs in the internal pipeline.</p>}
-      {sections.map((section) => (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-bold text-[#0A2647]">Internal tracking</h3>
+        <Input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search by tender number or client..."
+          className="h-8 max-w-xs text-xs"
+        />
+      </div>
+      {visibleJobs.length === 0 && <p className="text-sm text-slate-400">{query.trim() ? 'No tender matches that search.' : 'No jobs in the internal pipeline.'}</p>}
+      {visibleJobs.length > 0 && sections.map((section) => (
         <div key={section.title} className="space-y-2">
           <h4 className="text-sm font-semibold text-[#0A2647]">{section.title}</h4>
           {section.items.length === 0 ? (

@@ -27,7 +27,7 @@ import {
 } from '../lib/bo-team.js';
 import { suggestionBlock, isTenderOutdated, closingCountdown } from '../lib/suggestion-policy.js';
 import { buildSuggestionReport, mergeSuggestionSources } from '../lib/suggestion-report.js';
-import { canViewClientSuggestions, groupJobsByClient, sortJobsByNearestClosingDate, summarizeBoPipeline } from '../lib/bo-team.js';
+import { canViewClientSuggestions, groupJobsByClient, jobMatchesBoardSearch, sortJobsByNearestClosingDate, summarizeBoPipeline, validateFinalResult } from '../lib/bo-team.js';
 import { canViewPrepFiles, prepLockLabel, viewerFromDesk } from '../lib/prep-access.js';
 import { canEnterDesk, deskOf } from '../lib/desk-of.js';
 import { impersonationAllows } from '../lib/desk-cookie.js';
@@ -423,6 +423,50 @@ test('groupJobsByClient keeps every job and splits clients', () => {
   assert.equal(groups[0].jobs.length + groups[1].jobs.length, jobs.length);
   assert.deepEqual(groupJobsByClient([]), []);
   assert.deepEqual(groupJobsByClient([null]), []);
+});
+
+test('client sections keep every bid inside the matching GeM bucket', () => {
+  const jobs = [
+    { _id: 'a1', client_email: 'a@x.com', client_name: 'Alpha', tracking_status: 'Submitted' },
+    { _id: 'a2', client_email: 'a@x.com', client_name: 'Alpha', tracking_status: 'Technical evaluation' },
+    { _id: 'b1', client_email: 'b@x.com', client_name: 'Beta', tracking_status: 'Financial evaluation' },
+  ];
+  const clients = groupJobsByClient(jobs);
+  let seen = 0;
+  for (const client of clients) {
+    const buckets = groupBoSubmitted(client.jobs);
+    const filled = ['submitted', 'technical', 'financial'].filter((key) => buckets[key].length > 0);
+    seen += filled.reduce((sum, key) => sum + buckets[key].length, 0);
+    assert.equal(filled.reduce((sum, key) => sum + buckets[key].length, 0), client.jobs.length);
+  }
+  assert.equal(seen, jobs.length);
+  assert.deepEqual(groupBoSubmitted(clients[0].jobs).financial, []);
+});
+
+test('jobMatchesBoardSearch matches bid number, title, and client', () => {
+  const jobs = [
+    { _id: '1', bid_no: 'GEM/2026/B/1001', title: 'Road work', client_name: 'Alpha Ltd', client_email: 'a@x.com' },
+    { _id: '2', gem_bid_no: 'GEM/2026/B/2002', title: 'Bridge', client_name: 'Beta', client_email: 'b@x.com' },
+  ];
+  assert.deepEqual(jobs.filter((job) => jobMatchesBoardSearch(job, '1001')).map((job) => job._id), ['1']);
+  assert.deepEqual(jobs.filter((job) => jobMatchesBoardSearch(job, 'bridge')).map((job) => job._id), ['2']);
+  assert.deepEqual(jobs.filter((job) => jobMatchesBoardSearch(job, 'alpha')).map((job) => job._id), ['1']);
+  assert.deepEqual(jobs.filter((job) => jobMatchesBoardSearch(job, 'B@X.com')).map((job) => job._id), ['2']);
+  assert.deepEqual(jobs.filter((job) => jobMatchesBoardSearch(job, 'missing')), []);
+  assert.equal(jobs.filter((job) => jobMatchesBoardSearch(job, '  ')).length, 2);
+});
+
+test('validateFinalResult requires L1 and a screenshot for Won and Lost', () => {
+  const won = validateFinalResult({ result: 'WON', l1: '1,250', l2: '', l3: '', fileName: 'proof.png' });
+  assert.equal(won.ok, true);
+  assert.equal(won.l1_quotation, 1250);
+  assert.equal(won.l2_quotation, null);
+  const lost = validateFinalResult({ result: 'lost', l1: 90, l2: 80, l3: 70, fileName: 'board.PDF' });
+  assert.equal(lost.ok, true);
+  assert.deepEqual([lost.l1_quotation, lost.l2_quotation, lost.l3_quotation], [90, 80, 70]);
+  assert.equal(validateFinalResult({ result: 'WON', l1: '', fileName: 'proof.jpg' }).ok, false);
+  assert.equal(validateFinalResult({ result: 'LOST', l1: 10, fileName: 'notes.txt' }).ok, false);
+  assert.equal(validateFinalResult({ result: 'CANCELLED', l1: 10, fileName: 'proof.png' }).ok, false);
 });
 
 test('sortJobsByNearestClosingDate puts the soonest IST close first and blanks last', () => {

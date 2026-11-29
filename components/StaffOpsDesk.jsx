@@ -20,7 +20,6 @@ import BoSubmittedBoard from '@/components/workflow/BoSubmittedBoard';
 import WinningBidsBoard from '@/components/workflow/WinningBidsBoard';
 import PublishTenderForm from '@/components/workflow/PublishTenderForm';
 import CreatePublishTaskForm from '@/components/workflow/CreatePublishTaskForm';
-import CompactTenderCard from '@/components/workflow/CompactTenderCard';
 import SuggestionBar from '@/components/workflow/SuggestionBar';
 import ArchiveBoard from '@/components/workflow/ArchiveBoard';
 import StaffChat from '@/components/StaffChat';
@@ -38,9 +37,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { toast } from 'sonner';
-import { workflowFetch, fetchWorkflowQueue, openWorkflowFile, staffHeaders } from '@/components/workflow/api';
-import { workflowDocActions } from '@/components/workflow/jobDocActions';
-import { viewerFromDesk } from '@/lib/prep-access';
+import { workflowFetch, fetchWorkflowQueue, staffHeaders } from '@/components/workflow/api';
 import { consumeStaffBypass, openClientBypass, rememberRealStaffIdent } from '@/lib/tab-handoff';
 import { useServerDeskRole } from '@/components/DeskAuth';
 import { useStaffPresence } from '@/components/reports/useStaffPresence';
@@ -169,7 +166,6 @@ export default function StaffOpsDesk({ desk }) {
     if (tab === 'publisher') want.add('awaiting');
     if (tab === 'suggestion-bar') {
       want.add('parked');
-      want.add('suggestions');
       want.add('clients');
     }
     if (tab === 'internal' || tab === 'team-activity') {
@@ -216,7 +212,6 @@ export default function StaffOpsDesk({ desk }) {
       if (want.has('submitted')) tasks.submitted = fetchWorkflowQueue('submitted');
       if (want.has('winning')) tasks.winning = fetchWorkflowQueue('winning');
       if (want.has('parked')) tasks.parked = fetchWorkflowQueue('parked');
-      if (want.has('suggestions')) tasks.suggestions = fetchWorkflowQueue('suggestions');
       if (want.has('quotation')) tasks.quotation = fetchWorkflowQueue('quotation');
       if (want.has('queries')) tasks.queries = fetchWorkflowQueue('bo_queries');
       if (want.has('bo-submitted')) tasks.boSubmitted = fetchWorkflowQueue('bo_submitted');
@@ -294,7 +289,6 @@ export default function StaffOpsDesk({ desk }) {
   }, [activeTab, load, onDesk]);
 
   const parkedJobs = jobs.filter((j) => j.status === 'LIVE' && j.parked_client_email);
-  const pendingClientJobs = jobs.filter((j) => j.status === 'AWAITING_CLIENT');
   const internal = internalJobs;
   const submitted = submittedJobs;
   const awaitingPublish = jobs.filter((j) => j.status === 'AWAITING_PUBLISH');
@@ -462,34 +456,6 @@ export default function StaffOpsDesk({ desk }) {
                       setActiveTab('bid-report');
                     }}
                   />
-                  {pendingClientJobs.length > 0 && (
-                    <div className="mt-6">
-                      <h3 className="text-sm font-black text-[#0A2647] uppercase tracking-wide mb-3">Pending client approval</h3>
-                      <div className="grid sm:grid-cols-2 gap-3">
-                        {pendingClientJobs.map((j) => (
-                          <div key={j._id} className="space-y-2">
-                            <CompactTenderCard
-                              job={{ ...j, display_status: 'Pending Approval' }}
-                              showClientName
-                              actions={workflowDocActions(j, (job, slot) => openWorkflowFile(job._id, slot).catch((err) => toast.error(err.message || 'Could not open file')), viewerFromDesk(desk, selfId, { boTl: isBoTl }))}
-                            />
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              className="w-full"
-                              onClick={() => {
-                                setBidReportJobId(String(j._id || ''));
-                                setActiveTab('bid-report');
-                              }}
-                            >
-                              View Bid Report
-                            </Button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
                 </TabsContent>
               )}
               {isTl && (
@@ -561,7 +527,7 @@ export default function StaffOpsDesk({ desk }) {
               )}
               {isBo && (
                 <TabsContent value="bo-submitted" className="space-y-6">
-                  <BoSubmittedBoard jobs={submitted} onPatchJob={patchJob} onRemoveJob={removeJob} />
+                  <BoSubmittedBoard jobs={submitted} onPatchJob={patchJob} onRemoveJob={removeJob} showOverallSummary={false} />
                   <WinningBidsBoard jobs={winningJobs} showClientName />
                 </TabsContent>
               )}
