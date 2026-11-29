@@ -12,6 +12,7 @@ import {
   pickOriginalIdentity,
   staffJwtFromEmployee,
 } from '@/lib/impersonate';
+import { hashPassword, isHashedPassword, verifyPassword } from '@/lib/password';
 
 function escapeRegex(value) {
   return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -60,21 +61,27 @@ const handler = NextAuth({
       async authorize(credentials) {
         const db = await getDb();
         const identifier = (credentials?.email || '').trim();
-        
-        const employee = await db.collection('employees').findOne({ 
+        const password = String(credentials?.password || '');
+        if (!identifier || !password) return null;
+
+        const candidates = await db.collection('employees').find({
            $or: [
              { email: identifier.toLowerCase() },
-             { emp_id: new RegExp(`^${identifier}$`, 'i') }
+             { emp_id: new RegExp(`^${escapeRegex(identifier)}$`, 'i') }
            ],
-           password: credentials.password,
            deleted: { $ne: true },
            active: { $ne: false },
-        });
-        
-        if (employee) {
-          return staffJwtFromEmployee(employee, { isBypass: false });
+        }).limit(10).toArray();
+        const employee = candidates.find((emp) => verifyPassword(emp.password, password));
+        if (!employee) return null; // Invalid credentials
+
+        if (!isHashedPassword(employee.password)) {
+          await db.collection('employees').updateOne(
+            { _id: employee._id },
+            { $set: { password: hashPassword(password) } },
+          ).catch((err) => console.warn('[employee-login] password upgrade failed:', err?.message || err));
         }
-        return null; // Invalid credentials
+        return staffJwtFromEmployee(employee, { isBypass: false });
       }
     }),
 

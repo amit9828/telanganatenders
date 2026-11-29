@@ -11,7 +11,12 @@ import {
   isQueryOverdue,
   mirrorTrackingStage,
   validateCompetitors,
+  boSubmittedBucket,
+  groupBoSubmitted,
 } from '../lib/bo-team.js';
+import { canEnterDesk, deskOf } from '../lib/desk-of.js';
+import { impersonationAllows } from '../lib/desk-cookie.js';
+import { hashPassword, isHashedPassword, verifyPassword } from '../lib/password.js';
 
 test('BO designations match aliases and desk', () => {
   assert.equal(matchDesignation('BO_TL'), DESIGNATIONS.BO_TL);
@@ -105,4 +110,75 @@ test('query overdue and tracking mirror stay forward-only', () => {
   assert.equal(mirrorTrackingStage('Financial evaluation', 'TECHNICAL_EVALUATION'), null);
   assert.equal(validateCompetitors([{ rank: 'L4', name: 'x' }]).ok, false);
   assert.equal(validateCompetitors([{ rank: 'L1', name: 'A', price: '10' }]).ok, true);
+});
+
+test('BO logins resolve to the bo desk, including role-only and alias records', () => {
+  assert.equal(deskOf({ role: 'EMPLOYEE', designation: 'BO_TL', emp_id: 'E1' }), 'bo');
+  assert.equal(deskOf({ role: 'EMPLOYEE', designation: 'BO_MEMBER', emp_id: 'E2' }), 'bo');
+  assert.equal(deskOf({ role: 'BO_TL', designation: null, emp_id: 'E3' }), 'bo');
+  assert.equal(deskOf({ role: 'EMPLOYEE', designation: 'bid ops', emp_id: 'E4' }), 'bo');
+  assert.equal(deskOf({ role: 'EMPLOYEE', designation: 'DOC_TEAM_MEMBER', emp_id: 'E5' }), 'employee');
+  assert.equal(deskOf({ role: 'EMPLOYEE', designation: 'DOC_TEAM_TL', emp_id: 'E6' }), 'tl');
+  assert.equal(deskOf({ role: 'MD' }), 'md');
+  assert.equal(deskOf({ email: 'client@example.com' }), 'client');
+});
+
+test('a leftover MD cookie does not hide a BO login from /bo', () => {
+  const tokenDesk = deskOf({ role: 'EMPLOYEE', designation: 'BO_TL', emp_id: 'E1' });
+  assert.equal(canEnterDesk('bo', { tokenDesk, mdCookie: true, authed: true }), true);
+  assert.equal(canEnterDesk('bo', { tokenDesk, mdCookie: false, authed: true }), true);
+});
+
+test('MD and GM can open /bo; Doc staff and clients cannot', () => {
+  assert.equal(canEnterDesk('bo', { tokenDesk: 'md' }), true);
+  assert.equal(canEnterDesk('bo', { tokenDesk: '', mdCookie: true }), true);
+  assert.equal(canEnterDesk('bo', { tokenDesk: 'gm', authed: true }), false);
+  assert.equal(canEnterDesk('bo', { tokenDesk: 'gm', authed: true, impersonationOk: true }), true);
+  assert.equal(canEnterDesk('bo', { tokenDesk: 'employee', authed: true }), false);
+  assert.equal(canEnterDesk('bo', { tokenDesk: 'tl', authed: true }), false);
+  assert.equal(canEnterDesk('bo', { tokenDesk: 'client', authed: true }), false);
+});
+
+test('GM impersonation cookie opens /bo only for the GM who minted it', () => {
+  const gm = { role: 'EMPLOYEE', designation: 'GM', emp_id: 'G1' };
+  const cookie = { desk: 'bo', by: 'G1' };
+  assert.equal(impersonationAllows(gm, cookie, 'bo', deskOf(gm)), true);
+  assert.equal(impersonationAllows(gm, { desk: 'bo', by: 'G2' }, 'bo', 'gm'), false);
+  assert.equal(impersonationAllows(gm, { desk: 'tl', by: 'G1' }, 'bo', 'gm'), false);
+  const doc = { role: 'EMPLOYEE', designation: 'DOC_TEAM_MEMBER', emp_id: 'E5' };
+  assert.equal(impersonationAllows(doc, { desk: 'bo', by: 'E5' }, 'bo', 'employee'), false);
+});
+
+test('BO submitted bids split into three buckets without dropping any', () => {
+  const jobs = [
+    { _id: 'a' },
+    { _id: 'b', tracking_status: 'Technical evaluation' },
+    { _id: 'c', bo_tracking_log: [{ gem_status: 'TECHNICAL_EVALUATION' }, { gem_status: 'FINANCIAL_EVALUATION' }] },
+    { _id: 'd', bo_tracking_log: [{ gem_status: 'RESULT' }] },
+    { _id: 'e', tracking_status: 'Financial evaluation', bo_tracking_log: [{ gem_status: 'TECHNICAL_EVALUATION' }] },
+    { _id: 'f', tracking_status: 'Submitted', bo_tracking_log: [{ remarks: 'no status' }] },
+  ];
+  assert.equal(boSubmittedBucket(jobs[0]), 'submitted');
+  assert.equal(boSubmittedBucket(jobs[1]), 'technical');
+  assert.equal(boSubmittedBucket(jobs[2]), 'financial');
+  assert.equal(boSubmittedBucket(jobs[3]), 'financial');
+  assert.equal(boSubmittedBucket(jobs[4]), 'technical');
+  assert.equal(boSubmittedBucket(jobs[5]), 'submitted');
+  const groups = groupBoSubmitted(jobs);
+  assert.deepEqual(groups.submitted.map((j) => j._id), ['a', 'f']);
+  assert.deepEqual(groups.technical.map((j) => j._id), ['b', 'e']);
+  assert.deepEqual(groups.financial.map((j) => j._id), ['c', 'd']);
+  assert.equal(groups.submitted.length + groups.technical.length + groups.financial.length, jobs.length);
+});
+
+test('staff passwords are hashed and legacy plain text still verifies', () => {
+  const stored = hashPassword('s3cret!');
+  assert.equal(isHashedPassword(stored), true);
+  assert.notEqual(stored, 's3cret!');
+  assert.equal(verifyPassword(stored, 's3cret!'), true);
+  assert.equal(verifyPassword(stored, 'wrong'), false);
+  assert.equal(verifyPassword('legacy-plain', 'legacy-plain'), true);
+  assert.equal(verifyPassword('legacy-plain', 'legacy'), false);
+  assert.equal(verifyPassword('', ''), false);
+  assert.equal(isHashedPassword('legacy-plain'), false);
 });

@@ -25,6 +25,8 @@ import { buildDeleteAudit } from '@/lib/bo-team';
 import { isMdSessionCookie, mdSessionValue } from '@/lib/desk-cookie';
 import { BID_NUMBER_FORMAT_MESSAGE, DUPLICATE_BID_MESSAGE, parseBidNumber } from '@/lib/bid-number';
 import { normalizeIsoDate } from '@/lib/doc-task-dates';
+import { hashPassword, isHashedPassword, verifyPassword } from '@/lib/password';
+import { isBoTl } from '@/lib/designations';
 
 function recordedPaymentAmount(payment) {
   const raw = payment?.amount ?? payment?.total_amount ?? payment?.order_amount;
@@ -1057,6 +1059,7 @@ async function handleGET(request, { params }, attempt = 1) {
       const isMd = actor.role === 'MD';
       const isGm = isGmActor(actor);
       const isTl = matchDesignation(actor.designation) === DESIGNATIONS.DOC_TEAM_TL;
+      const isBoLead = isBoTl(actor);
 
       let docs = [];
       if (isMd) {
@@ -1072,9 +1075,9 @@ async function handleGET(request, { params }, attempt = 1) {
         }, { projection: { password: 0 } }).sort({ created_at: -1 }).toArray();
         docs = all.filter((emp) => {
           const role = resolveStaffDesignation(emp);
-          return role === DESIGNATIONS.DOC_TEAM_TL || role === DESIGNATIONS.DOC_TEAM_MEMBER;
+          return role !== DESIGNATIONS.GM && !isMdEmployee(emp);
         });
-      } else if (isTl && actor.empId) {
+      } else if ((isTl || isBoLead) && actor.empId) {
         docs = await db.collection('employees').find({
           $or: [{ emp_id: actor.empId }, { team_id: actor.empId }],
           deleted: { $ne: true },
@@ -1416,29 +1419,58 @@ export async function PUT(request, { params }) {
           : await db.collection('employees').findOne({ emp_id: empId });
         if (!existing) return json({ error: 'Employee not found' }, 404);
 
+        const existingIsMd = isMdEmployee(existing);
+        const currentDesignation = resolveStaffDesignation(existing);
         const nextDesignation = body.designation
           ? normalizeDesignation(body.designation)
-          : existing.designation;
-        if (isGmActor(actor) && nextDesignation === DESIGNATIONS.GM) {
+          : currentDesignation;
+        if (isGmActor(actor) && (nextDesignation === DESIGNATIONS.GM || currentDesignation === DESIGNATIONS.GM || existingIsMd)) {
           return json({ error: 'GM can update TL and Member only.' }, 403);
         }
 
         const $set = { updated_at: new Date() };
-        if (body.name != null) $set.name = String(body.name).trim();
-        if (body.email != null) $set.email = String(body.email).trim().toLowerCase();
-        if (body.password != null && String(body.password).trim()) $set.password = String(body.password);
-        if (body.designation != null) {
-          $set.designation = nextDesignation;
-          $set.role = body.role || nextDesignation;
+        if (body.name != null) {
+          const name = String(body.name).trim();
+          if (!name) return json({ error: 'Name cannot be empty.' }, 400);
+          $set.name = name;
         }
-        if (nextDesignation === DESIGNATIONS.DOC_TEAM_TL) {
+        if (body.email != null) {
+          const email = String(body.email).trim().toLowerCase();
+          if (!email) return json({ error: 'Email cannot be empty.' }, 400);
+          if (email !== String(existing.email || '').toLowerCase()) {
+            const clash = await db.collection('employees').findOne({ email, deleted: { $ne: true }, _id: { $ne: existing._id } });
+            if (clash) return json({ error: 'Another staff login already uses this email.' }, 409);
+          }
+          $set.email = email;
+        }
+        if (body.password != null && String(body.password).trim()) $set.password = hashPassword(String(body.password));
+        if (body.designation != null && !existingIsMd) {
+          $set.designation = nextDesignation;
+          $set.role = 'EMPLOYEE';
+        }
+        if (nextDesignation === DESIGNATIONS.DOC_TEAM_TL || nextDesignation === DESIGNATIONS.BO_TL) {
           $set.team_id = existing.emp_id;
+        } else if (nextDesignation === DESIGNATIONS.DOC_TEAM_MEMBER || nextDesignation === DESIGNATIONS.BO_MEMBER) {
+          const designationChanged = nextDesignation !== currentDesignation;
+          if (body.team_id != null || designationChanged) {
+            const teamId = String(body.team_id ?? existing.team_id ?? '').trim();
+            const leadDesignation = nextDesignation === DESIGNATIONS.BO_MEMBER ? DESIGNATIONS.BO_TL : DESIGNATIONS.DOC_TEAM_TL;
+            const lead = teamId
+              ? await db.collection('employees').findOne({ emp_id: teamId, deleted: { $ne: true }, active: { $ne: false } })
+              : null;
+            if (!lead || resolveStaffDesignation(lead) !== leadDesignation) {
+              return json({ error: leadDesignation === DESIGNATIONS.BO_TL
+                ? 'Pick a BO Team Lead for this BO Member.'
+                : 'Pick a Doc Team TL for this Member.' }, 400);
+            }
+            $set.team_id = teamId;
+          }
         } else if (body.team_id != null) {
           $set.team_id = String(body.team_id).trim() || null;
         }
 
         await db.collection('employees').updateOne({ _id: existing._id }, { $set });
-        const updated = await db.collection('employees').findOne({ _id: existing._id });
+        const updated = await db.collection('employees').findOne({ _id: existing._id }, { projection: { password: 0 } });
         return json({ success: true, employee: updated });
      }
 
@@ -2135,16 +2167,22 @@ export async function POST(request, { params }) {
       }
 
       const identifier = cleanEmail.toLowerCase();
-      const mdEmployee = await db.collection('employees').findOne({
+      const mdCandidates = identifier && cleanPassword ? await db.collection('employees').find({
         $or: [
           { email: identifier },
           { emp_id: new RegExp(`^${cleanEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
         ],
-        password: cleanPassword,
         deleted: { $ne: true },
         active: { $ne: false },
-      });
-      if (mdEmployee && isMdEmployee(mdEmployee)) {
+      }).limit(10).toArray() : [];
+      const mdEmployee = mdCandidates.find((emp) => isMdEmployee(emp) && verifyPassword(emp.password, cleanPassword));
+      if (mdEmployee) {
+        if (!isHashedPassword(mdEmployee.password)) {
+          await db.collection('employees').updateOne(
+            { _id: mdEmployee._id },
+            { $set: { password: hashPassword(cleanPassword) } },
+          ).catch((err) => console.warn('[system/verify] password upgrade failed:', err?.message || err));
+        }
         return mdDeskResponse();
       }
 
@@ -2571,19 +2609,22 @@ export async function POST(request, { params }) {
     if (path === 'employees' || path === 'api/employees') {
         const actor = await resolveActorRole(request);
         if (!actor.role) return json({ error: 'Please sign in.' }, 401);
-        const designation = normalizeDesignation(body.designation || body.role);
-        if (actor.role === 'EMPLOYEE' && actor.designation === DESIGNATIONS.DOC_TEAM_MEMBER) {
-          return json({ error: 'Employees cannot create staff logins.' }, 403);
+        if (actor.role !== 'MD' && !isGmActor(actor)) {
+          return json({ error: 'Only MD or GM can create staff logins.' }, 403);
         }
-        if (actor.designation === DESIGNATIONS.DOC_TEAM_TL) {
-          return json({ error: 'Team Leads cannot create staff logins.' }, 403);
-        }
-        if (actor.designation === DESIGNATIONS.BO_TL || actor.designation === DESIGNATIONS.BO_MEMBER) {
-          return json({ error: 'BO Team cannot create staff logins.' }, 403);
-        }
+        const designation = matchDesignation(body.designation || body.role);
+        if (!designation) return json({ error: 'Pick a valid designation.' }, 400);
         if (isGmActor(actor) && designation === DESIGNATIONS.GM) {
           return json({ error: 'GM cannot create another GM.' }, 403);
         }
+        const name = String(body.name || '').trim();
+        const email = String(body.email || '').trim().toLowerCase();
+        const password = String(body.password || '');
+        if (!name || !email || !password.trim()) {
+          return json({ error: 'Name, email and password are required.' }, 400);
+        }
+        const emailClash = await db.collection('employees').findOne({ email, deleted: { $ne: true } });
+        if (emailClash) return json({ error: 'A staff login with this email already exists.' }, 409);
 
         let teamId = null;
         if (designation === DESIGNATIONS.DOC_TEAM_MEMBER || designation === DESIGNATIONS.BO_MEMBER) {
@@ -2592,8 +2633,8 @@ export async function POST(request, { params }) {
             ? DESIGNATIONS.BO_TL
             : DESIGNATIONS.DOC_TEAM_TL;
           if (!teamId) return json({ error: 'Members must belong to a Team Lead (team_id).' }, 400);
-          const tl = await db.collection('employees').findOne({ emp_id: teamId });
-          if (!tl || normalizeDesignation(tl.designation) !== leadDesignation) {
+          const tl = await db.collection('employees').findOne({ emp_id: teamId, deleted: { $ne: true }, active: { $ne: false } });
+          if (!tl || resolveStaffDesignation(tl) !== leadDesignation) {
             return json({ error: designation === DESIGNATIONS.BO_MEMBER
               ? 'team_id must be a BO Team Lead emp_id.'
               : 'team_id must be a Doc Team TL emp_id.' }, 400);
@@ -2606,9 +2647,9 @@ export async function POST(request, { params }) {
 
         const newEmployee = {
             emp_id: newEmpId,
-            name: body.name,
-            email: body.email.toLowerCase(),
-            password: body.password,
+            name,
+            email,
+            password: hashPassword(password),
             role: 'EMPLOYEE',
             designation,
             team_id: teamId,
@@ -2617,7 +2658,7 @@ export async function POST(request, { params }) {
         };
         const result = await db.collection('employees').insertOne(newEmployee);
         try {
-          const folder = await createDriveFolder({ folderName: `${newEmpId} - ${body.name || designation}` });
+          const folder = await createDriveFolder({ folderName: `${newEmpId} - ${name || designation}` });
           await db.collection('employees').updateOne(
             { _id: result.insertedId },
             { $set: { drive_folder_id: folder.folderId, drive_folder_link: folder.folderLink } }

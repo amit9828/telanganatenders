@@ -19,15 +19,16 @@ function isListedStaff(member) {
   return String(member.status || '').trim().toLowerCase() !== 'revoked';
 }
 
-function StaffCard({ off, canManage, canDelete, canBypass, impersonate, onRefresh, tls }) {
+function StaffCard({ off, canManage, canDelete, canBypass, impersonate, onRefresh, tls, boTls }) {
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({
     name: off.name || '',
     email: off.email || '',
     password: '',
-    designation: off.designation || '',
+    designation: resolveStaffDesignation(off),
     team_id: off.team_id || '',
   });
+  const leads = form.designation === DESIGNATIONS.BO_MEMBER ? boTls : tls;
 
   const save = async () => {
     try {
@@ -82,11 +83,13 @@ function StaffCard({ off, canManage, canDelete, canBypass, impersonate, onRefres
           <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="h-8 text-xs" />
           <Input value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="h-8 text-xs" />
           <Input type="password" placeholder="New password (optional)" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} className="h-8 text-xs" autoComplete="new-password" />
-          {form.designation === 'DOC_TEAM_MEMBER' && (
+          {(form.designation === DESIGNATIONS.DOC_TEAM_MEMBER || form.designation === DESIGNATIONS.BO_MEMBER) && (
             <Select value={form.team_id} onValueChange={(v) => setForm({ ...form, team_id: v })}>
-              <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Team Lead" /></SelectTrigger>
+              <SelectTrigger className="h-8 text-xs">
+                <SelectValue placeholder={form.designation === DESIGNATIONS.BO_MEMBER ? 'BO Team Lead' : 'Team Lead'} />
+              </SelectTrigger>
               <SelectContent>
-                {tls.map((t) => <SelectItem key={t.emp_id} value={t.emp_id}>{t.name}</SelectItem>)}
+                {leads.map((t) => <SelectItem key={t.emp_id} value={t.emp_id}>{t.name} ({t.emp_id})</SelectItem>)}
               </SelectContent>
             </Select>
           )}
@@ -135,6 +138,12 @@ export default function TeamDirectoryPanel({ actorDesk, team = [], onRefresh, im
   const create = async (e) => {
     e.preventDefault();
     if (!allowed.length) return toast.error('You cannot create staff logins.');
+    if (form.designation === DESIGNATIONS.BO_MEMBER && !form.team_id) {
+      return toast.error(boTls.length ? 'Pick a BO Team Lead for this member.' : 'Create a BO Team Lead first.');
+    }
+    if (form.designation === DESIGNATIONS.DOC_TEAM_MEMBER && !form.team_id) {
+      return toast.error(tls.length ? 'Pick a Team Lead for this member.' : 'Create a Doc Team TL first.');
+    }
     try {
       await workflowFetch('/api/employees', {
         method: 'POST',
@@ -176,6 +185,7 @@ export default function TeamDirectoryPanel({ actorDesk, team = [], onRefresh, im
     impersonate,
     onRefresh,
     tls,
+    boTls,
   });
 
   return (
@@ -194,7 +204,7 @@ export default function TeamDirectoryPanel({ actorDesk, team = [], onRefresh, im
               </div>
               <div>
                 <Label>Designation</Label>
-                <Select value={form.designation} onValueChange={(v) => setForm({ ...form, designation: v })}>
+                <Select value={form.designation} onValueChange={(v) => setForm({ ...form, designation: v, team_id: '' })}>
                   <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     {allowed.map((d) => <SelectItem key={d} value={d}>{DESIGNATION_LABELS[d] || d}</SelectItem>)}

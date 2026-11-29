@@ -8,8 +8,6 @@ import WhatsAppVerifiedBadge from '@/components/WhatsAppVerifiedBadge';
 import DashboardNav from '@/components/DashboardNav';
 import InternalTrackingBoard from '@/components/workflow/InternalTrackingBoard';
 import DocTeamWorkspace from '@/components/doc-team/DocTeamWorkspace';
-import SubmittedTrackingBoard from '@/components/workflow/SubmittedTrackingBoard';
-import WinningBidsBoard from '@/components/workflow/WinningBidsBoard';
 import PublishTenderForm from '@/components/workflow/PublishTenderForm';
 import OperationsStoragePanel from '@/components/OperationsStoragePanel';
 import StaffChat from '@/components/StaffChat';
@@ -19,13 +17,9 @@ import { liveTendersOnly } from '@/lib/tender-sort';
 import {
   applyJobToBoard,
   belongsOnInternal,
-  belongsOnSubmitted,
-  belongsOnWinning,
   dropJob,
   INTERNAL_BOARD_STATUSES,
-  sameStamps,
   setListIfChanged,
-  SUBMITTED_BOARD_STATUSES,
 } from '@/lib/job-board-state';
 import { staffHeaders, fetchWorkflowQueue } from '@/components/workflow/api';
 import TenderPager, { pageSlice } from '@/components/workflow/TenderPager';
@@ -57,7 +51,7 @@ const BORDER_COLORS = [
 ];
 
 const EMPLOYEE_TABS = [
-  'internal', 'doc-team', 'submitted', 'suggestions', 'officers', 'clients', 'alerts',
+  'internal', 'doc-team', 'suggestions', 'officers', 'clients', 'alerts',
   'publisher', 'ops-alerts', 'chat', 'sla',
 ];
 
@@ -107,7 +101,6 @@ export default function EmployeeDashboard() {
   const [mdTaskFile, setMdTaskFile] = useState({});
   const [uploadingTask, setUploadingTask] = useState(false);
   const [wfJobs, setWfJobs] = useState([]);
-  const [wfWinning, setWfWinning] = useState([]);
   const activeTabRef = useRef(activeTab);
   const tendersListRef = useRef(null);
   activeTabRef.current = activeTab;
@@ -115,16 +108,11 @@ export default function EmployeeDashboard() {
 
   const patchJob = useCallback((job) => {
     if (!job) return;
-    setWfJobs((prev) => applyJobToBoard(prev, job, (row) => belongsOnInternal(row) || belongsOnSubmitted(row)));
-    setWfWinning((prev) => applyJobToBoard(prev, job, belongsOnWinning));
+    setWfJobs((prev) => applyJobToBoard(prev, job, belongsOnInternal));
   }, []);
   const removeJob = useCallback((id) => {
     setWfJobs((prev) => dropJob(prev, id));
-    setWfWinning((prev) => dropJob(prev, id));
   }, []);
-  const archiveJob = useCallback((job) => {
-    if (job?._id) removeJob(job._id);
-  }, [removeJob]);
 
 // 🚀 FIX: Employee Live Tracking (Auto-Refresh without Cache)
   const sessionUserEmail = session?.user?.email;
@@ -180,7 +168,6 @@ export default function EmployeeDashboard() {
     try {
       const want = new Set(['employees']);
       if (tab === 'internal') { want.add('workflow'); want.add('dispatches'); }
-      else if (tab === 'submitted') { want.add('workflow'); want.add('winning'); }
       else if (tab === 'suggestions') want.add('bids');
       else if (tab === 'clients') { want.add('clients'); want.add('officers'); }
       else if (tab === 'publisher') want.add('tenders');
@@ -199,18 +186,14 @@ export default function EmployeeDashboard() {
       if (want.has('tickets')) tasks.tickets = fetch(`/api/tickets?t=${stamp}`, { credentials: 'include', headers });
       if (want.has('guests')) tasks.guests = fetch(`/api/guest-queries?t=${stamp}`, { credentials: 'include', headers });
       if (want.has('employees')) tasks.employees = fetch(`/api/employees?t=${stamp}`, { credentials: 'include', headers });
-      if (want.has('workflow')) {
-        const board = tab === 'submitted' ? 'submitted' : 'internal';
-        tasks.workflow = fetchWorkflowQueue(board);
-      }
-      if (want.has('winning')) tasks.winning = fetchWorkflowQueue('winning');
+      if (want.has('workflow')) tasks.workflow = fetchWorkflowQueue('internal');
 
       const keys = Object.keys(tasks);
       const responses = await Promise.all(keys.map((k) => tasks[k]));
       const got = {};
       await Promise.all(keys.map(async (k, i) => {
         const res = responses[i];
-        if (k === 'workflow' || k === 'winning') {
+        if (k === 'workflow') {
           got[k] = res;
           return;
         }
@@ -247,16 +230,7 @@ export default function EmployeeDashboard() {
           }
         }
       }
-      if (got.workflow) {
-        setWfJobs((prev) => {
-          const incoming = got.workflow.jobs || [];
-          const keep = prev.filter((j) => (tab === 'submitted' ? belongsOnInternal(j) : belongsOnSubmitted(j)));
-          const incomingIds = new Set(incoming.map((x) => String(x._id)));
-          const merged = [...incoming, ...keep.filter((j) => !incomingIds.has(String(j._id)))];
-          return sameStamps(prev, merged) ? prev : merged;
-        });
-      }
-      if (got.winning) setListIfChanged(setWfWinning, (got.winning.jobs || []).filter(belongsOnWinning));
+      if (got.workflow) setListIfChanged(setWfJobs, got.workflow.jobs || []);
     } catch (err) { console.error("Employee Sync Error", err); } finally { setLoading(false); }
   };
 
@@ -598,7 +572,6 @@ export default function EmployeeDashboard() {
     { id: 'my-work', label: 'My Work', items: [
       { value: 'doc-team', label: 'Doc Team', icon: ClipboardList, color: 'navy' },
       { value: 'internal', label: 'Internal Tracking', icon: ClipboardList, color: 'navy' },
-      { value: 'submitted', label: 'Submitted Tracking', icon: FileText, color: 'navy' },
     ] },
     { id: 'clients-officers', label: 'Clients', items: [
       { value: 'clients', label: 'Clients DB', icon: Users, color: 'navy' },
@@ -680,18 +653,6 @@ return (
 
           <TabsContent value="doc-team" className="w-full">
             <DocTeamWorkspace role="maker" actorEmpId={empData.id} />
-          </TabsContent>
-
-          <TabsContent value="submitted" className="w-full space-y-6">
-            <SubmittedTrackingBoard
-              jobs={wfJobs.filter((j) => SUBMITTED_BOARD_STATUSES.includes(j.status))}
-              actorEmpId={empData.id}
-              actorTeamId={empData.teamId || ''}
-              onPatchJob={patchJob}
-              onRemoveJob={removeJob}
-              onArchiveJob={archiveJob}
-            />
-            <WinningBidsBoard jobs={wfWinning} showClientName />
           </TabsContent>
 
           <TabsContent value="suggestions" className="w-full space-y-6">

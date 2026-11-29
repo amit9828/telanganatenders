@@ -65,7 +65,7 @@ const GM_TABS = [
   'pricing', 'alerts', 'chat',
 ];
 const TL_TABS = [
-  'publisher', 'doc-team', 'internal', 'submitted', 'clients', 'team', 'alerts', 'chat',
+  'publisher', 'doc-team', 'internal', 'clients', 'team', 'alerts', 'chat',
 ];
 const BO_TABS = [
   'live', 'suggestion-bar', 'quotations', 'internal', 'submitted', 'queries', 'bo-submitted', 'team', 'alerts', 'chat',
@@ -328,7 +328,6 @@ export default function StaffOpsDesk({ desk }) {
           { value: 'publisher', label: 'Publish', icon: FileText, color: 'navy' },
           { value: 'doc-team', label: 'Doc Team', icon: ClipboardList, color: 'navy' },
           { value: 'internal', label: 'Team Board', icon: ClipboardList, color: 'blue' },
-          { value: 'submitted', label: 'Submitted', icon: FileText, color: 'emerald' },
         ] },
         { id: 'team', label: 'Team', items: [
           { value: 'clients', label: 'Clients DB', icon: Briefcase, color: 'navy' },
@@ -538,17 +537,19 @@ export default function StaffOpsDesk({ desk }) {
                   actorIsBoTl={isBoTl}
                 />
               </TabsContent>
-              <TabsContent value="submitted" className="space-y-6">
-                <SubmittedTrackingBoard
-                  jobs={submitted}
-                  onPatchJob={patchJob}
-                  onRemoveJob={removeJob}
-                  onArchiveJob={archiveJob}
-                  actorEmpId={isTl ? selfId : ''}
-                  actorIsTl={isTl}
-                />
-                <WinningBidsBoard jobs={winningJobs} showClientName />
-              </TabsContent>
+              {!isTl && (
+                <TabsContent value="submitted" className="space-y-6">
+                  <SubmittedTrackingBoard
+                    jobs={submitted}
+                    onPatchJob={patchJob}
+                    onRemoveJob={removeJob}
+                    onArchiveJob={archiveJob}
+                    actorEmpId=""
+                    actorIsTl={false}
+                  />
+                  <WinningBidsBoard jobs={winningJobs} showClientName />
+                </TabsContent>
+              )}
               {isGm && (
                 <TabsContent value="bid-support">
                   <ClientBidSupportPanel tenders={tenders} pdfEmail={staffEmail} onSuggested={patchJob} />
