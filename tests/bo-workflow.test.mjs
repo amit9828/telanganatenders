@@ -25,9 +25,9 @@ import {
   selfClaimPatch,
   MIN_PREP_FILES,
 } from '../lib/bo-team.js';
-import { suggestionBlock, isTenderOutdated } from '../lib/suggestion-policy.js';
+import { suggestionBlock, isTenderOutdated, closingCountdown } from '../lib/suggestion-policy.js';
 import { buildSuggestionReport, mergeSuggestionSources } from '../lib/suggestion-report.js';
-import { canViewClientSuggestions } from '../lib/bo-team.js';
+import { canViewClientSuggestions, groupJobsByClient, sortJobsByNearestClosingDate, summarizeBoPipeline } from '../lib/bo-team.js';
 import { canViewPrepFiles, prepLockLabel, viewerFromDesk } from '../lib/prep-access.js';
 import { canEnterDesk, deskOf } from '../lib/desk-of.js';
 import { impersonationAllows } from '../lib/desk-cookie.js';
@@ -409,6 +409,72 @@ test('BO team can open prepared bid files from Ready for BO Submission onward', 
   assert.equal(prepLockLabel('MD_SUBMIT').includes('MD Submit'), false);
   assert.equal(viewerFromDesk('bo', 'BOTL1', { boTl: true }).designation, 'BO_TL');
   assert.equal(viewerFromDesk('bo', 'BOM1').designation, 'BO_MEMBER');
+});
+
+test('groupJobsByClient keeps every job and splits clients', () => {
+  const jobs = [
+    { _id: '1', client_email: 'a@x.com', client_name: 'Alpha', updated_at: '2026-01-02' },
+    { _id: '2', client_email: 'b@x.com', client_name: 'Beta' },
+    { _id: '3', client_email: 'A@x.com', client_name: 'Alpha', updated_at: '2026-01-05' },
+  ];
+  const groups = groupJobsByClient(jobs);
+  assert.deepEqual(groups.map((group) => group.name), ['Alpha', 'Beta']);
+  assert.deepEqual(groups[0].jobs.map((job) => job._id), ['3', '1']);
+  assert.equal(groups[0].jobs.length + groups[1].jobs.length, jobs.length);
+  assert.deepEqual(groupJobsByClient([]), []);
+  assert.deepEqual(groupJobsByClient([null]), []);
+});
+
+test('sortJobsByNearestClosingDate puts the soonest IST close first and blanks last', () => {
+  const jobs = [
+    { _id: 'far', last_date: '2026-12-20' },
+    { _id: 'blank', last_date: '' },
+    { _id: 'soon', last_date: '2026-12-06' },
+    { _id: 'bad', last_date: 'not-a-date' },
+  ];
+  assert.deepEqual(sortJobsByNearestClosingDate(jobs).map((job) => job._id), ['soon', 'far', 'blank', 'bad']);
+  assert.equal(closingCountdown('2026-12-05', new Date('2026-12-05T14:30:00Z')).label, 'Closes today');
+});
+
+test('summarizeBoPipeline buckets suggestion, client, approvals, internal, docs, and the track', () => {
+  const job = (status, extra = {}) => ({ _id: status, status, bid_no: status, ...extra });
+  const report = summarizeBoPipeline([
+    job('LIVE', { parked_client_email: 'a@x.com' }),
+    job('LIVE'),
+    job('AWAITING_CLIENT'),
+    job('QUOTATION_REVIEW'),
+    job('GM_QUOTE_APPROVAL'),
+    job('CLIENT_QUOTE_APPROVAL'),
+    job('MD_CHECKLIST'),
+    job('MD_SUBMIT'),
+    job('AWAITING_RECEIPT'),
+    job('TL_ASSIGN'),
+    job('MAKER_PREP'),
+    job('TL_QC'),
+    job('GM_QC'),
+    job('SUBMITTED', { tracking_status: 'Submitted' }),
+    job('SUBMITTED', { tracking_status: 'Technical evaluation', _id: 'tech' }),
+    job('WON'),
+    job('MD_SUBMIT', { deleted: true, _id: 'gone' }),
+    job('TL_ASSIGN', { archived_at: new Date(), _id: 'old' }),
+  ]);
+  assert.equal(report.suggestion.count, 1);
+  assert.equal(report.awaitingClient.count, 1);
+  assert.equal(report.review.count, 1);
+  assert.equal(report.gm.count, 1);
+  assert.equal(report.revised.count, 1);
+  assert.equal(report.boInternal.total, 3);
+  assert.equal(report.boInternal.checklist.count, 1);
+  assert.equal(report.boInternal.ready.count, 1);
+  assert.equal(report.boInternal.receipt.count, 1);
+  assert.equal(report.documentation.total, 4);
+  assert.equal(report.documentation.tlAssign.count, 1);
+  assert.equal(report.documentation.maker.count, 1);
+  assert.equal(report.documentation.qc.count, 2);
+  assert.equal(report.track.total, 2);
+  assert.equal(report.track.submitted.count, 1);
+  assert.equal(report.track.technical.count, 1);
+  assert.equal(report.track.won, 1);
 });
 
 test('staff passwords are hashed and legacy plain text still verifies', () => {

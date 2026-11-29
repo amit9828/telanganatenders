@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -19,7 +19,7 @@ import CompactTenderCard from '@/components/workflow/CompactTenderCard';
 import { openWorkflowFile, workflowFetch } from '@/components/workflow/api';
 import { mdDeleteCardAction } from '@/components/workflow/jobDocActions';
 import { askDeleteReason, withDeleteReason } from '@/lib/delete-reason';
-import { groupBoSubmitted } from '@/lib/bo-team';
+import { groupBoSubmitted, groupJobsByClient } from '@/lib/bo-team';
 
 const GEM = [
   ['SUBMITTED', 'Submitted'],
@@ -47,6 +47,7 @@ export default function BoSubmittedBoard({ jobs = [], onPatchJob, onRemoveJob, r
   const [drafts, setDrafts] = useState({});
   const [busyId, setBusyId] = useState('');
   const [outcome, setOutcome] = useState(null);
+  const [clientQuery, setClientQuery] = useState('');
   const [winPrice, setWinPrice] = useState('');
   const [winRemarks, setWinRemarks] = useState('');
 
@@ -184,9 +185,23 @@ export default function BoSubmittedBoard({ jobs = [], onPatchJob, onRemoveJob, r
     );
   };
 
+  const needle = clientQuery.trim().toLowerCase();
+  const sections = useMemo(() => {
+    const match = (group) => !needle || group.name.toLowerCase().includes(needle) || group.key.includes(needle);
+    return Object.fromEntries(BUCKETS.map(([value]) => [value, groupJobsByClient(groups[value]).filter(match)]));
+  }, [groups, needle]);
+
   return (
     <div className="space-y-3">
-      <h3 className="font-bold text-[#0A2647]">BO Track</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-bold text-[#0A2647]">BO Track</h3>
+        <Input
+          value={clientQuery}
+          onChange={(e) => setClientQuery(e.target.value)}
+          placeholder="Find a client"
+          className="h-8 max-w-xs text-xs"
+        />
+      </div>
       <Tabs defaultValue="submitted">
         <TabsList className="flex flex-wrap h-auto">
           {BUCKETS.map(([value, label]) => (
@@ -196,10 +211,18 @@ export default function BoSubmittedBoard({ jobs = [], onPatchJob, onRemoveJob, r
           ))}
         </TabsList>
         {BUCKETS.map(([value, label]) => (
-          <TabsContent key={value} value={value}>
-            {groups[value].length === 0
-              ? <p className="text-sm text-slate-400">No bids in {label}.</p>
-              : <div className="grid lg:grid-cols-2 gap-3">{groups[value].map(renderJob)}</div>}
+          <TabsContent key={value} value={value} className="space-y-4">
+            {sections[value].length === 0
+              ? <p className="text-sm text-slate-400">{needle ? 'No client matches that search.' : `No bids in ${label}.`}</p>
+              : sections[value].map((group) => (
+                <section key={group.key} className="space-y-2">
+                  <h4 className="flex items-center gap-2 text-sm font-bold text-[#0A2647]">
+                    {group.name}
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">{group.jobs.length}</span>
+                  </h4>
+                  <div className="grid lg:grid-cols-2 gap-3">{group.jobs.map(renderJob)}</div>
+                </section>
+              ))}
           </TabsContent>
         ))}
       </Tabs>

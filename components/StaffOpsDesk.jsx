@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDeskTab } from '@/lib/use-desk-tab';
 import { useSession } from 'next-auth/react';
 import DashboardNav from '@/components/DashboardNav';
@@ -10,7 +10,9 @@ import LiveTendersPaged from '@/components/workflow/LiveTendersPaged';
 import SuggestClientControls from '@/components/workflow/SuggestClientControls';
 import InternalTrackingBoard from '@/components/workflow/InternalTrackingBoard';
 import DocTeamWorkspace from '@/components/doc-team/DocTeamWorkspace';
-import SubmittedTrackingBoard from '@/components/workflow/SubmittedTrackingBoard';
+import BoAuditPanel from '@/components/workflow/BoAuditPanel';
+import BoPipelineOverview from '@/components/workflow/BoPipelineOverview';
+import TeamActivityPanel from '@/components/reports/TeamActivityPanel';
 import QuotationReviewBoard from '@/components/workflow/QuotationReviewBoard';
 import GmQuotationApprovalBoard from '@/components/workflow/GmQuotationApprovalBoard';
 import BoQueriesBoard from '@/components/workflow/BoQueriesBoard';
@@ -61,7 +63,7 @@ import {
 } from 'lucide-react';
 
 const GM_TABS = [
-  'live', 'suggestion-bar', 'quote-approval', 'doc-team', 'internal', 'submitted', 'queries', 'bid-support', 'archive',
+  'live', 'suggestion-bar', 'quote-approval', 'doc-team', 'team-activity', 'bo-audit', 'queries', 'bid-support', 'archive',
   'bid-report', 'clients', 'officers', 'team',
   'pricing', 'alerts', 'chat',
 ];
@@ -69,7 +71,7 @@ const TL_TABS = [
   'publisher', 'doc-team', 'internal', 'clients', 'team', 'alerts', 'chat',
 ];
 const BO_TABS = [
-  'live', 'suggestion-bar', 'quotations', 'internal', 'queries', 'bo-submitted', 'clients', 'team', 'alerts', 'chat',
+  'overview', 'live', 'suggestion-bar', 'quotations', 'internal', 'queries', 'bo-submitted', 'clients', 'team', 'alerts', 'chat',
 ];
 
 export default function StaffOpsDesk({ desk }) {
@@ -78,7 +80,13 @@ export default function StaffOpsDesk({ desk }) {
   const { data: session } = useSession();
   const [localEmpEmail, setLocalEmpEmail] = useState('');
   const tabSet = desk === 'tl' ? TL_TABS : desk === 'bo' ? BO_TABS : GM_TABS;
-  const [activeTab, setActiveTab] = useDeskTab('tab', desk === 'tl' ? 'publisher' : 'live', tabSet);
+  const tabAliases = useMemo(
+    () => (desk === 'gm' ? { submitted: 'bo-audit', internal: 'team-activity' } : {}),
+    [desk],
+  );
+  const [activeTab, setActiveTab] = useDeskTab('tab', desk === 'tl' ? 'publisher' : 'live', tabSet, tabAliases);
+  const [quoteFocus, setQuoteFocus] = useState('review');
+  const [activitySuggestions, setActivitySuggestions] = useState([]);
   const [bidReportJobId, setBidReportJobId] = useState('');
   const [jobs, setJobs] = useState([]);
   const [internalJobs, setInternalJobs] = useState([]);
@@ -152,12 +160,6 @@ export default function StaffOpsDesk({ desk }) {
     setArchivedJobs((prev) => dropJob(prev, id));
   }, []);
 
-  const archiveJob = useCallback((job) => {
-    if (!job) return;
-    removeJob(job._id);
-    setArchivedJobs((prev) => upsertJob(prev, { ...job, archive_reason: job.archive_reason || 'Lost' }));
-  }, [removeJob]);
-
   const load = useCallback(async (tab = activeTabRef.current) => {
     const want = new Set();
     if (tab === 'live' || tab === 'publisher' || tab === 'bid-support') {
@@ -170,6 +172,10 @@ export default function StaffOpsDesk({ desk }) {
       want.add('suggestions');
       want.add('clients');
     }
+    if (tab === 'internal' || tab === 'team-activity') {
+      want.add('internal');
+    }
+    if (tab === 'team-activity') want.add('activity-mirror');
     if (tab === 'internal') {
       want.add('internal');
       if (desk === 'bo') want.add('doc-tls');
@@ -205,7 +211,8 @@ export default function StaffOpsDesk({ desk }) {
       }
       if (want.has('team')) tasks.team = workflowFetch('/api/employees');
       if (want.has('doc-tls')) tasks.docTls = workflowFetch('/api/employees?scope=doc_tls').catch(() => ({ team: [] }));
-      if (want.has('internal')) tasks.internal = fetchWorkflowQueue('internal');
+      if (want.has('internal')) tasks.internal = fetchWorkflowQueue('internal', tab === 'team-activity' ? { sort: 'last_date' } : {});
+      if (want.has('activity-mirror')) tasks.activityMirror = fetchWorkflowQueue('suggestion-mirror').catch(() => ({ jobs: [] }));
       if (want.has('submitted')) tasks.submitted = fetchWorkflowQueue('submitted');
       if (want.has('winning')) tasks.winning = fetchWorkflowQueue('winning');
       if (want.has('parked')) tasks.parked = fetchWorkflowQueue('parked');
@@ -229,6 +236,7 @@ export default function StaffOpsDesk({ desk }) {
       if (got.docTls) setDocTls(got.docTls.team || []);
       if (got.suggestCounts) setSuggestCounts(got.suggestCounts.counts || {});
       if (got.internal) setListIfChanged(setInternalJobs, got.internal.jobs || []);
+      if (got.activityMirror) setActivitySuggestions(got.activityMirror.jobs || []);
       if (got.submitted) setListIfChanged(setSubmittedJobs, got.submitted.jobs || []);
       if (got.boSubmitted) setListIfChanged(setSubmittedJobs, got.boSubmitted.jobs || []);
       if (got.quotation) setListIfChanged(setQuotationJobs, got.quotation.jobs || []);
@@ -301,6 +309,7 @@ export default function StaffOpsDesk({ desk }) {
   const groups = isBo
     ? [
         { id: 'work', label: 'Work', items: [
+          { value: 'overview', label: 'Pipeline', icon: ClipboardList, color: 'teal' },
           { value: 'live', label: 'Live Tenders', icon: FileText, color: 'navy' },
           { value: 'suggestion-bar', label: 'Suggestion Bar', icon: FileText, color: 'amber' },
           { value: 'quotations', label: 'Quotations', icon: ClipboardList, color: 'blue' },
@@ -322,8 +331,8 @@ export default function StaffOpsDesk({ desk }) {
           { value: 'suggestion-bar', label: 'Suggestion Bar', icon: FileText, color: 'amber' },
           { value: 'quote-approval', label: 'Quotation Approval', icon: ClipboardList, color: 'amber' },
           { value: 'doc-team', label: 'Doc Team', icon: ClipboardList, color: 'navy' },
-          { value: 'internal', label: 'Internal Board', icon: ClipboardList, color: 'blue' },
-          { value: 'submitted', label: 'Submitted', icon: FileText, color: 'emerald' },
+          { value: 'team-activity', label: 'Team Activity', icon: Users, color: 'blue' },
+          { value: 'bo-audit', label: 'BO Audit', icon: ClipboardList, color: 'amber' },
           { value: 'queries', label: 'Queries', icon: MessageSquare, color: 'amber' },
           { value: 'bid-support', label: 'Bid Support', icon: UploadCloud, color: 'blue' },
           { value: 'archive', label: 'Archive', icon: Archive, color: 'slate' },
@@ -527,7 +536,7 @@ export default function StaffOpsDesk({ desk }) {
               {(isBo || isGm) && (
                 <TabsContent value={isBo ? 'quotations' : 'quote-approval'}>
                   {isBo ? (
-                    <QuotationReviewBoard jobs={quotationJobs} onPatchJob={patchJob} />
+                    <QuotationReviewBoard jobs={quotationJobs} onPatchJob={patchJob} focus={quoteFocus} />
                   ) : (
                     <GmQuotationApprovalBoard jobs={quotationJobs} onPatchJob={patchJob} />
                   )}
@@ -543,11 +552,20 @@ export default function StaffOpsDesk({ desk }) {
                 </TabsContent>
               )}
               {isBo && (
+                <TabsContent value="overview">
+                  <BoPipelineOverview onOpen={(tab, focus) => {
+                    if (focus) setQuoteFocus(focus);
+                    setActiveTab(tab);
+                  }} />
+                </TabsContent>
+              )}
+              {isBo && (
                 <TabsContent value="bo-submitted" className="space-y-6">
                   <BoSubmittedBoard jobs={submitted} onPatchJob={patchJob} onRemoveJob={removeJob} />
                   <WinningBidsBoard jobs={winningJobs} showClientName />
                 </TabsContent>
               )}
+              {!isGm && (
               <TabsContent value="internal">
                 <InternalTrackingBoard
                   desk={desk}
@@ -561,17 +579,23 @@ export default function StaffOpsDesk({ desk }) {
                   actorIsBoTl={isBoTl}
                 />
               </TabsContent>
+              )}
               {isGm && (
-                <TabsContent value="submitted" className="space-y-6">
-                  <SubmittedTrackingBoard
-                    jobs={submitted}
-                    onPatchJob={patchJob}
-                    onRemoveJob={removeJob}
-                    onArchiveJob={archiveJob}
-                    actorEmpId=""
-                    actorIsTl={false}
+                <TabsContent value="team-activity">
+                  <TeamActivityPanel
+                    suggestions={activitySuggestions}
+                    tracking={internal}
+                    onRefresh={() => load('team-activity')}
+                    onOpenReport={(job) => {
+                      setBidReportJobId(String(job?._id || ''));
+                      setActiveTab('bid-report');
+                    }}
                   />
-                  <WinningBidsBoard jobs={winningJobs} showClientName />
+                </TabsContent>
+              )}
+              {isGm && (
+                <TabsContent value="bo-audit" className="space-y-6">
+                  <BoAuditPanel />
                 </TabsContent>
               )}
               {isGm && (

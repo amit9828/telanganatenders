@@ -1,12 +1,13 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { toast } from 'sonner';
 import CompactTenderCard from '@/components/workflow/CompactTenderCard';
 import { workflowFetch, openWorkflowFile } from '@/components/workflow/api';
-import { groupBoQuotations } from '@/lib/bo-team';
+import { groupBoQuotations, sortJobsByNearestClosingDate } from '@/lib/bo-team';
+import { closingCountdown } from '@/lib/suggestion-policy';
 
 const WAITING = [
   ['awaitingClient', 'Awaiting Client - SOW / Quotation', 'Waiting on client: SOW / quotation'],
@@ -32,6 +33,12 @@ function openSlot(job, slot) {
   openWorkflowFile(job._id, slot).catch((err) => toast.error(err.message));
 }
 
+function ClosingBadge({ job }) {
+  const countdown = closingCountdown(job.last_date || job.tender_date);
+  const tone = countdown.urgent ? 'text-red-600' : countdown.closed ? 'text-slate-400' : 'text-slate-600';
+  return <p className={`px-1 text-[11px] font-semibold ${tone}`}>{countdown.label}</p>;
+}
+
 function WaitingCard({ job, bucket, badge }) {
   const since = waitingSince(job, bucket);
   return (
@@ -45,13 +52,16 @@ function WaitingCard({ job, bucket, badge }) {
           job.quotation_renovated && { label: 'View Revised Quotation', icon: 'eye', onClick: () => openSlot(job, 'quotation_renovated') },
         ].filter(Boolean)}
       />
+      <ClosingBadge job={job} />
       {since && <p className="px-1 text-[11px] text-slate-500">{since}</p>}
     </div>
   );
 }
 
-export default function QuotationReviewBoard({ jobs = [], onPatchJob }) {
+export default function QuotationReviewBoard({ jobs = [], onPatchJob, focus = 'review' }) {
   const [busyId, setBusyId] = useState('');
+  const [tab, setTab] = useState(focus);
+  useEffect(() => { if (focus) setTab(focus); }, [focus]);
 
   const send = async (job, action, form) => {
     setBusyId(job._id);
@@ -83,13 +93,19 @@ export default function QuotationReviewBoard({ jobs = [], onPatchJob }) {
     return send(job, 'bo_quote_renovate', form);
   };
 
-  const groups = groupBoQuotations(jobs);
+  const grouped = groupBoQuotations(jobs);
+  const groups = {
+    review: sortJobsByNearestClosingDate(grouped.review),
+    awaitingClient: sortJobsByNearestClosingDate(grouped.awaitingClient),
+    revisedQuote: sortJobsByNearestClosingDate(grouped.revisedQuote),
+    gm: sortJobsByNearestClosingDate(grouped.gm),
+  };
   const rows = groups.review;
 
   return (
     <div className="space-y-3">
       <h3 className="font-bold text-[#0A2647]">Quotations</h3>
-      <Tabs defaultValue="review">
+      <Tabs value={tab} onValueChange={setTab}>
         <TabsList className="flex flex-wrap h-auto">
           <TabsTrigger value="review" className="text-xs">BO Review ({rows.length})</TabsTrigger>
           {WAITING.map(([key, label]) => (
@@ -120,6 +136,7 @@ export default function QuotationReviewBoard({ jobs = [], onPatchJob }) {
                     job.gm_quote_decision?.remarks && { label: `GM: ${job.gm_quote_decision.remarks}`, disabled: true },
                   ].filter(Boolean)}
                 />
+                <ClosingBadge job={job} />
                 <Button size="sm" className="w-full" disabled={busyId === job._id} onClick={() => send(job, 'bo_quote_ok')}>
                   Quotation OK, send to GM
                 </Button>
