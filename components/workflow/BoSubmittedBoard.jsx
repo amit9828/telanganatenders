@@ -17,6 +17,8 @@ import {
 import { toast } from 'sonner';
 import CompactTenderCard from '@/components/workflow/CompactTenderCard';
 import { openWorkflowFile, workflowFetch } from '@/components/workflow/api';
+import { mdDeleteCardAction } from '@/components/workflow/jobDocActions';
+import { askDeleteReason, withDeleteReason } from '@/lib/delete-reason';
 import { groupBoSubmitted } from '@/lib/bo-team';
 
 const GEM = [
@@ -41,7 +43,7 @@ function receiptBadge(job) {
   );
 }
 
-export default function BoSubmittedBoard({ jobs = [], onPatchJob, onRemoveJob, readOnly = false }) {
+export default function BoSubmittedBoard({ jobs = [], onPatchJob, onRemoveJob, readOnly = false, canDelete = false }) {
   const [drafts, setDrafts] = useState({});
   const [busyId, setBusyId] = useState('');
   const [outcome, setOutcome] = useState(null);
@@ -74,6 +76,22 @@ export default function BoSubmittedBoard({ jobs = [], onPatchJob, onRemoveJob, r
       await openWorkflowFile(job._id, 'receipt');
     } catch (err) {
       toast.error(err.message);
+    }
+  };
+
+  const deleteCard = async (job) => {
+    const name = job.bid_no || job.title || 'this card';
+    const reason = askDeleteReason(`Delete ${name}? It is removed from every board. This cannot be undone.`);
+    if (reason === null) return;
+    setBusyId(job._id);
+    try {
+      await workflowFetch(withDeleteReason(`/api/workflow/jobs/${job._id}`, reason), { method: 'DELETE' });
+      onRemoveJob?.(job._id);
+      toast.success('Card deleted.');
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setBusyId('');
     }
   };
 
@@ -118,9 +136,14 @@ export default function BoSubmittedBoard({ jobs = [], onPatchJob, onRemoveJob, r
     const row = draft(job._id);
     const log = [...(job.bo_tracking_log || [])].reverse();
     const badge = receiptBadge(job);
+    const driveLink = job.drive_bid_folder_link || '';
+    const actions = [
+      driveLink && { label: 'Open Drive folder', icon: 'file', onClick: () => window.open(driveLink, '_blank', 'noopener,noreferrer') },
+      canDelete && mdDeleteCardAction(job, deleteCard),
+    ].filter(Boolean);
     return (
       <div key={job._id} className="space-y-2 rounded-xl border border-slate-200 p-3">
-        <CompactTenderCard job={job} showClientName />
+        <CompactTenderCard job={job} showClientName actions={actions} />
         {(job.receipt || badge) && (
           <div className="flex flex-wrap items-center gap-2">
             {job.receipt && (

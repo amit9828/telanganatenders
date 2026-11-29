@@ -2,9 +2,53 @@
 
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { toast } from 'sonner';
 import CompactTenderCard from '@/components/workflow/CompactTenderCard';
 import { workflowFetch, openWorkflowFile } from '@/components/workflow/api';
+import { groupBoQuotations } from '@/lib/bo-team';
+
+const WAITING = [
+  ['awaitingClient', 'Awaiting Client - SOW / Quotation', 'Waiting on client: SOW / quotation'],
+  ['revisedQuote', 'Awaiting Client - Revised Quote', 'Waiting on client: revised quote'],
+  ['gm', 'Awaiting GM Approval', 'Waiting on GM approval'],
+];
+
+function waitingSince(job, key) {
+  const slot = key === 'awaitingClient'
+    ? job.sow
+    : key === 'revisedQuote'
+      ? (job.quotation_renovated || job.quotation)
+      : (job.quotation_renovated || job.quotation);
+  const raw = slot?.uploaded_at || slot?.at || job.updated_at || job.created_at;
+  const at = raw ? new Date(raw) : null;
+  if (!at || Number.isNaN(at.getTime())) return '';
+  const hours = Math.max(0, Math.floor((Date.now() - at.getTime()) / 3600000));
+  const span = hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d ${hours % 24}h`;
+  return `Waiting ${span} · since ${at.toLocaleString()}`;
+}
+
+function openSlot(job, slot) {
+  openWorkflowFile(job._id, slot).catch((err) => toast.error(err.message));
+}
+
+function WaitingCard({ job, bucket, badge }) {
+  const since = waitingSince(job, bucket);
+  return (
+    <div className="space-y-1">
+      <CompactTenderCard
+        job={{ ...job, display_status: badge }}
+        showClientName
+        actions={[
+          job.sow && { label: 'View SOW', icon: 'eye', onClick: () => openSlot(job, 'sow') },
+          job.quotation && { label: 'View Quotation', icon: 'eye', onClick: () => openSlot(job, 'quotation') },
+          job.quotation_renovated && { label: 'View Revised Quotation', icon: 'eye', onClick: () => openSlot(job, 'quotation_renovated') },
+        ].filter(Boolean)}
+      />
+      {since && <p className="px-1 text-[11px] text-slate-500">{since}</p>}
+    </div>
+  );
+}
 
 export default function QuotationReviewBoard({ jobs = [], onPatchJob }) {
   const [busyId, setBusyId] = useState('');
@@ -39,50 +83,72 @@ export default function QuotationReviewBoard({ jobs = [], onPatchJob }) {
     return send(job, 'bo_quote_renovate', form);
   };
 
-  const rows = jobs.filter((job) => job.status === 'QUOTATION_REVIEW');
+  const groups = groupBoQuotations(jobs);
+  const rows = groups.review;
 
   return (
     <div className="space-y-3">
-      <h3 className="font-bold text-[#0A2647]">Quotation review</h3>
-      {rows.length === 0 && <p className="text-sm text-slate-400">No quotations waiting for BO review.</p>}
-      <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
-        {rows.map((job) => (
-          <div key={job._id} className="space-y-2">
-            <CompactTenderCard
-              job={{ ...job, display_status: `Cycle ${job.quotation_cycle || 1}` }}
-              showClientName
-              actions={[
-                job.quotation && { label: 'Client quotation', icon: 'eye', onClick: () => openWorkflowFile(job._id, 'quotation').catch((err) => toast.error(err.message)) },
-                job.gm_quote_decision?.remarks && { label: `GM: ${job.gm_quote_decision.remarks}`, disabled: true },
-              ].filter(Boolean)}
-            />
-            <Button size="sm" className="w-full" disabled={busyId === job._id} onClick={() => send(job, 'bo_quote_ok')}>
-              Quotation OK, send to GM
-            </Button>
-            <label className="block text-[11px] font-bold text-slate-500">
-              Renovated PDF
-              <input type="file" accept="application/pdf" className="mt-1 block w-full text-xs" id={`renovated-${job._id}`} />
-            </label>
-            <label className="block text-[11px] font-bold text-slate-500">
-              Reference PDF (optional)
-              <input type="file" accept="application/pdf" className="mt-1 block w-full text-xs" id={`reference-${job._id}`} />
-            </label>
-            <Button
-              size="sm"
-              variant="outline"
-              className="w-full"
-              disabled={busyId === job._id}
-              onClick={() => {
-                const renovated = document.getElementById(`renovated-${job._id}`)?.files?.[0];
-                const reference = document.getElementById(`reference-${job._id}`)?.files?.[0];
-                renovate(job, renovated, reference);
-              }}
-            >
-              Upload renovated quotation
-            </Button>
-          </div>
+      <h3 className="font-bold text-[#0A2647]">Quotations</h3>
+      <Tabs defaultValue="review">
+        <TabsList className="flex flex-wrap h-auto">
+          <TabsTrigger value="review" className="text-xs">BO Review ({rows.length})</TabsTrigger>
+          {WAITING.map(([key, label]) => (
+            <TabsTrigger key={key} value={key} className="text-xs">{label} ({groups[key].length})</TabsTrigger>
+          ))}
+        </TabsList>
+        {WAITING.map(([key, label, badge]) => (
+          <TabsContent key={key} value={key}>
+            {groups[key].length === 0
+              ? <p className="text-sm text-slate-400">Nothing in {label}.</p>
+              : (
+                <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                  {groups[key].map((job) => <WaitingCard key={job._id} job={job} bucket={key} badge={badge} />)}
+                </div>
+              )}
+          </TabsContent>
         ))}
-      </div>
+        <TabsContent value="review">
+          {rows.length === 0 && <p className="text-sm text-slate-400">No quotations waiting for BO review.</p>}
+          <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
+            {rows.map((job) => (
+              <div key={job._id} className="space-y-2">
+                <CompactTenderCard
+                  job={{ ...job, display_status: `Cycle ${job.quotation_cycle || 1}` }}
+                  showClientName
+                  actions={[
+                    job.quotation && { label: 'Client quotation', icon: 'eye', onClick: () => openSlot(job, 'quotation') },
+                    job.gm_quote_decision?.remarks && { label: `GM: ${job.gm_quote_decision.remarks}`, disabled: true },
+                  ].filter(Boolean)}
+                />
+                <Button size="sm" className="w-full" disabled={busyId === job._id} onClick={() => send(job, 'bo_quote_ok')}>
+                  Quotation OK, send to GM
+                </Button>
+                <label className="block text-[11px] font-bold text-slate-500">
+                  Renovated PDF
+                  <input type="file" accept="application/pdf" className="mt-1 block w-full text-xs" id={`renovated-${job._id}`} />
+                </label>
+                <label className="block text-[11px] font-bold text-slate-500">
+                  Reference PDF (optional)
+                  <input type="file" accept="application/pdf" className="mt-1 block w-full text-xs" id={`reference-${job._id}`} />
+                </label>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="w-full"
+                  disabled={busyId === job._id}
+                  onClick={() => {
+                    const renovated = document.getElementById(`renovated-${job._id}`)?.files?.[0];
+                    const reference = document.getElementById(`reference-${job._id}`)?.files?.[0];
+                    renovate(job, renovated, reference);
+                  }}
+                >
+                  Upload renovated quotation
+                </Button>
+              </div>
+            ))}
+          </div>
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

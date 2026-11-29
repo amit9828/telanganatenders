@@ -13,7 +13,6 @@ import DashboardNav from '@/components/DashboardNav';
 import PricingMasterPanel from '@/components/PricingMasterPanel';
 import ThirdPartyLeadsPanel from '@/components/ThirdPartyLeadsPanel';
 import InternalTrackingBoard from '@/components/workflow/InternalTrackingBoard';
-import SubmittedTrackingBoard from '@/components/workflow/SubmittedTrackingBoard';
 import WinningBidsBoard from '@/components/workflow/WinningBidsBoard';
 import CreatePublishTaskForm from '@/components/workflow/CreatePublishTaskForm';
 import SuggestClientControls from '@/components/workflow/SuggestClientControls';
@@ -35,13 +34,11 @@ import TenderPager, { pageSlice } from '@/components/workflow/TenderPager';
 import {
   applyJobToBoard,
   belongsOnInternal,
-  belongsOnSubmitted,
   belongsOnSuggestions,
   belongsOnWinning,
   dropJob,
   INTERNAL_BOARD_STATUSES,
   setListIfChanged,
-  upsertJob,
 } from '@/lib/job-board-state';
 import MasterReports from '@/components/reports/MasterReports';
 import { useStaffPresence } from '@/components/reports/useStaffPresence';
@@ -170,7 +167,7 @@ function splitClientsByPlan(clients, now = new Date()) {
 
 const ADMIN_TABS = [
   'reports', 'finance', 'clients', 'copilot-desk', 'bid-report',
-  'team-activity', 'internal', 'submitted', 'archive', 'bo-audit', 'publisher', 'team', 'alerts',
+  'team-activity', 'internal', 'archive', 'bo-audit', 'publisher', 'team', 'alerts',
   'client-queries', 'chat', 'tickets', 'pricing', 'leads', 'settings', 'operations', 'live-scraped',
 ];
 
@@ -178,10 +175,16 @@ function MdBoAudit() {
   const [queries, setQueries] = useState([]);
   const [quotes, setQuotes] = useState([]);
   const [submitted, setSubmitted] = useState([]);
+  const [winning, setWinning] = useState([]);
   useEffect(() => {
     fetchWorkflowQueue('bo_queries').then((data) => setQueries(data.jobs || [])).catch(() => {});
     fetchWorkflowQueue('quotation').then((data) => setQuotes(data.jobs || [])).catch(() => {});
     fetchWorkflowQueue('bo_submitted').then((data) => setSubmitted(data.jobs || [])).catch(() => {});
+    fetchWorkflowQueue('winning').then((data) => setWinning((data.jobs || []).filter(belongsOnWinning))).catch(() => {});
+  }, []);
+  const removeAuditJob = useCallback((id) => {
+    setSubmitted((prev) => dropJob(prev, id));
+    setWinning((prev) => dropJob(prev, id));
   }, []);
   return (
     <div className="space-y-8">
@@ -200,7 +203,8 @@ function MdBoAudit() {
           </div>
         ))}
       </div>
-      <BoSubmittedBoard jobs={submitted} readOnly />
+      <BoSubmittedBoard jobs={submitted} readOnly canDelete onRemoveJob={removeAuditJob} />
+      <WinningBidsBoard jobs={winning} showClientName />
     </div>
   );
 }
@@ -267,8 +271,6 @@ export default function AdminPage() {
   const [bulkFileCount, setBulkFileCount] = useState(0);
   const [wfSuggestions, setWfSuggestions] = useState([]);
   const [wfInternal, setWfInternal] = useState([]);
-  const [wfSubmitted, setWfSubmitted] = useState([]);
-  const [wfWinning, setWfWinning] = useState([]);
   const [wfArchive, setWfArchive] = useState([]);
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
@@ -277,21 +279,12 @@ export default function AdminPage() {
     if (!job) return;
     setWfSuggestions((prev) => applyJobToBoard(prev, job, belongsOnSuggestions));
     setWfInternal((prev) => applyJobToBoard(prev, job, belongsOnInternal));
-    setWfSubmitted((prev) => applyJobToBoard(prev, job, belongsOnSubmitted));
-    setWfWinning((prev) => applyJobToBoard(prev, job, belongsOnWinning));
   }, []);
   const removeJob = useCallback((id) => {
     setWfSuggestions((prev) => dropJob(prev, id));
     setWfInternal((prev) => dropJob(prev, id));
-    setWfSubmitted((prev) => dropJob(prev, id));
-    setWfWinning((prev) => dropJob(prev, id));
     setWfArchive((prev) => dropJob(prev, id));
   }, []);
-  const archiveJob = useCallback((job) => {
-    if (!job) return;
-    removeJob(job._id);
-    setWfArchive((prev) => upsertJob(prev, { ...job, archive_reason: job.archive_reason || 'Lost' }));
-  }, [removeJob]);
 
   // 🚀 Today's Live Scraped Tenders (text-only GeM hunter feed)
   const [liveScrapedTenders, setLiveScrapedTenders] = useState([]);
@@ -365,7 +358,6 @@ export default function AdminPage() {
     else if (tab === 'clients') want.add('clients');
     else if (tab === 'internal') ['employees', 'wfInternal'].forEach((k) => want.add(k));
     else if (tab === 'team-activity') ['wfInternal', 'wfMirror'].forEach((k) => want.add(k));
-    else if (tab === 'submitted') ['employees', 'wfSubmitted', 'wfWinning'].forEach((k) => want.add(k));
     else if (tab === 'archive') want.add('wfArchive');
     else if (tab === 'publisher') want.add('tenders');
     else if (tab === 'team') want.add('employees');
@@ -390,8 +382,6 @@ export default function AdminPage() {
         tasks.wfInternal = fetchWorkflowQueue('internal', { sort }).then((data) => ({ ok: true, data })).catch(() => ({ ok: false }));
       }
       if (want.has('wfMirror')) tasks.wfMirror = fetchWorkflowQueue('suggestion-mirror').then((data) => ({ ok: true, data })).catch(() => ({ ok: false }));
-      if (want.has('wfSubmitted')) tasks.wfSubmitted = fetchWorkflowQueue('submitted').then((data) => ({ ok: true, data })).catch(() => ({ ok: false }));
-      if (want.has('wfWinning')) tasks.wfWinning = fetchWorkflowQueue('winning').then((data) => ({ ok: true, data })).catch(() => ({ ok: false }));
       if (want.has('wfArchive')) tasks.wfArchive = workflowFetch(`/api/workflow/archive?t=${stamp}`).then((data) => ({ ok: true, data })).catch(() => ({ ok: false }));
 
       const keys = Object.keys(tasks);
@@ -419,8 +409,6 @@ export default function AdminPage() {
       }
       if (got.wfInternal?.ok) setListIfChanged(setWfInternal, (got.wfInternal.data.jobs || []).filter(belongsOnInternal));
       if (got.wfMirror?.ok) setListIfChanged(setWfSuggestions, got.wfMirror.data.jobs || []);
-      if (got.wfSubmitted?.ok) setListIfChanged(setWfSubmitted, got.wfSubmitted.data.jobs || []);
-      if (got.wfWinning?.ok) setListIfChanged(setWfWinning, (got.wfWinning.data.jobs || []).filter(belongsOnWinning));
       if (got.wfArchive?.ok) setListIfChanged(setWfArchive, got.wfArchive.data.jobs || []);
 
       if (tab === 'reports') refreshLiveFeed(token, { silent: true });
@@ -1051,7 +1039,6 @@ export default function AdminPage() {
     ] },
     { id: 'workflow', label: 'Tender Workflow', items: [
       { value: 'internal', label: 'Internal Board', icon: ClipboardList, color: 'blue' },
-      { value: 'submitted', label: 'Submitted Board', icon: FileText, color: 'emerald' },
       { value: 'archive', label: 'Archive', icon: Archive, color: 'slate' },
       { value: 'bo-audit', label: 'BO Audit', icon: ClipboardList, color: 'amber' },
     ] },
@@ -1544,10 +1531,6 @@ export default function AdminPage() {
               onRemoveJob={removeJob}
               actorEmpId=""
             />
-          </TabsContent>
-          <TabsContent value="submitted" className="mt-4 space-y-6">
-            <SubmittedTrackingBoard jobs={wfSubmitted} onPatchJob={patchJob} onRemoveJob={removeJob} onArchiveJob={archiveJob} canDelete />
-            <WinningBidsBoard jobs={wfWinning} showClientName />
           </TabsContent>
           <TabsContent value="bo-audit" className="mt-4">
             <MdBoAudit />

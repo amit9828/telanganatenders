@@ -21,7 +21,7 @@ import { findOrCreateDriveFolder, createDriveFolder, ensureEntityDriveFolder, is
 // bearer or the NextAuth session cookie, for task-ownership stamping/filtering on
 // bids and suggestion dispatches. See lib/staff-auth.js for the full contract.
 import { resolveActorRole, requireStaff, DESIGNATIONS, normalizeDesignation, isMdEmployee, matchDesignation, isGmActor, resolveStaffDesignation, resolveClientEmail } from '@/lib/staff-auth';
-import { buildDeleteAudit } from '@/lib/bo-team';
+import { buildDeleteAudit, canListDocTls } from '@/lib/bo-team';
 import { isMdSessionCookie, mdSessionValue } from '@/lib/desk-cookie';
 import { BID_NUMBER_FORMAT_MESSAGE, DUPLICATE_BID_MESSAGE, parseBidNumber } from '@/lib/bid-number';
 import { normalizeIsoDate } from '@/lib/doc-task-dates';
@@ -1061,6 +1061,19 @@ async function handleGET(request, { params }, attempt = 1) {
       const isGm = isGmActor(actor);
       const isTl = matchDesignation(actor.designation) === DESIGNATIONS.DOC_TEAM_TL;
       const isBoLead = isBoTl(actor);
+
+      if (searchParams.get('scope') === 'doc_tls') {
+        if (!canListDocTls(actor)) return json({ error: 'Not allowed to list Team Leads.' }, 403);
+        const rows = await db.collection('employees').find({
+          deleted: { $ne: true },
+          active: { $ne: false },
+          status: { $ne: 'Revoked' },
+        }, { projection: { emp_id: 1, name: 1, email: 1, designation: 1, role: 1 } }).sort({ name: 1 }).toArray();
+        const team = rows
+          .filter((emp) => resolveStaffDesignation(emp) === DESIGNATIONS.DOC_TEAM_TL)
+          .map((emp) => ({ emp_id: emp.emp_id, name: emp.name, email: emp.email, designation: DESIGNATIONS.DOC_TEAM_TL }));
+        return json({ team });
+      }
 
       let docs = [];
       if (isMd) {

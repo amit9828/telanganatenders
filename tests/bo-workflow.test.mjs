@@ -17,6 +17,8 @@ import {
   buildBoTrackingEntry,
   queryAlertRecipients,
   canResolveBoQuery,
+  canListDocTls,
+  groupBoQuotations,
 } from '../lib/bo-team.js';
 import { canEnterDesk, deskOf } from '../lib/desk-of.js';
 import { impersonationAllows } from '../lib/desk-cookie.js';
@@ -233,6 +235,34 @@ test('query alerts reach the whole BO team, GM, and MD, and only BO can resolve'
   assert.equal(canResolveBoQuery({ role: 'GM', designation: 'GM' }), false);
   assert.equal(canResolveBoQuery({ role: 'MD' }), false);
   assert.equal(canResolveBoQuery({ designation: 'DOC_TEAM_MEMBER' }), false);
+});
+
+test('MD, GM, and both BO roles can list Doc TLs; Doc staff cannot', () => {
+  assert.equal(canListDocTls({ role: 'MD' }), true);
+  assert.equal(canListDocTls({ role: 'EMPLOYEE', designation: 'GM' }), true);
+  assert.equal(canListDocTls({ role: 'EMPLOYEE', designation: 'BO_TL' }), true);
+  assert.equal(canListDocTls({ role: 'EMPLOYEE', designation: 'BO_MEMBER' }), true);
+  assert.equal(canListDocTls({ role: 'BO_TL' }), true);
+  assert.equal(canListDocTls({ role: 'EMPLOYEE', designation: 'DOC_TEAM_TL' }), false);
+  assert.equal(canListDocTls({ role: 'EMPLOYEE', designation: 'DOC_TEAM_MEMBER' }), false);
+  assert.equal(canListDocTls(null), false);
+});
+
+test('BO quotation buckets split by waiting stage without dropping a job', () => {
+  const jobs = [
+    { _id: '1', status: 'QUOTATION_REVIEW' },
+    { _id: '2', status: 'AWAITING_CLIENT' },
+    { _id: '3', status: 'CLIENT_QUOTE_APPROVAL' },
+    { _id: '4', status: 'GM_QUOTE_APPROVAL' },
+    { _id: '5', status: 'AWAITING_CLIENT' },
+  ];
+  const groups = groupBoQuotations(jobs);
+  assert.deepEqual(groups.review.map((j) => j._id), ['1']);
+  assert.deepEqual(groups.awaitingClient.map((j) => j._id), ['2', '5']);
+  assert.deepEqual(groups.revisedQuote.map((j) => j._id), ['3']);
+  assert.deepEqual(groups.gm.map((j) => j._id), ['4']);
+  const total = groups.review.length + groups.awaitingClient.length + groups.revisedQuote.length + groups.gm.length;
+  assert.equal(total, jobs.length);
 });
 
 test('staff passwords are hashed and legacy plain text still verifies', () => {

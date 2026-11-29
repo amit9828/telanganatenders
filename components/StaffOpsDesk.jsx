@@ -89,6 +89,7 @@ export default function StaffOpsDesk({ desk }) {
   const [tenders, setTenders] = useState([]);
   const [clients, setClients] = useState([]);
   const [team, setTeam] = useState([]);
+  const [docTls, setDocTls] = useState([]);
   const [officers, setOfficers] = useState([]);
   const [officerSearch, setOfficerSearch] = useState('');
   const [savingOfficer, setSavingOfficer] = useState(false);
@@ -166,7 +167,10 @@ export default function StaffOpsDesk({ desk }) {
       want.add('suggestions');
       want.add('clients');
     }
-    if (tab === 'internal') want.add('internal');
+    if (tab === 'internal') {
+      want.add('internal');
+      if (desk === 'bo') want.add('doc-tls');
+    }
     if (tab === 'quotations' || tab === 'quote-approval') want.add('quotation');
     if (tab === 'queries') want.add('queries');
     if (tab === 'bo-submitted') {
@@ -192,6 +196,7 @@ export default function StaffOpsDesk({ desk }) {
         tasks.clients = fetch('/api/users/approved?directory=1', { credentials: 'include', headers: staffHeaders() }).then((r) => r.json());
       }
       if (want.has('team')) tasks.team = workflowFetch('/api/employees');
+      if (want.has('doc-tls')) tasks.docTls = workflowFetch('/api/employees?scope=doc_tls').catch(() => ({ team: [] }));
       if (want.has('internal')) tasks.internal = fetchWorkflowQueue('internal');
       if (want.has('submitted')) tasks.submitted = fetchWorkflowQueue('submitted');
       if (want.has('winning')) tasks.winning = fetchWorkflowQueue('winning');
@@ -213,6 +218,7 @@ export default function StaffOpsDesk({ desk }) {
       if (got.tenders) setListIfChanged(setTenders, got.tenders.tenders || []);
       if (got.clients) setListIfChanged(setClients, got.clients.users || []);
       if (got.team) setListIfChanged(setTeam, got.team.team || []);
+      if (got.docTls) setDocTls(got.docTls.team || []);
       if (got.internal) setListIfChanged(setInternalJobs, got.internal.jobs || []);
       if (got.submitted) setListIfChanged(setSubmittedJobs, got.submitted.jobs || []);
       if (got.boSubmitted) setListIfChanged(setSubmittedJobs, got.boSubmitted.jobs || []);
@@ -243,7 +249,7 @@ export default function StaffOpsDesk({ desk }) {
     } catch (err) {
       toast.error(err.message);
     }
-  }, []);
+  }, [desk]);
 
   useEffect(() => {
     if (!onDesk || typeof window === 'undefined') return;
@@ -537,7 +543,7 @@ export default function StaffOpsDesk({ desk }) {
                 <InternalTrackingBoard
                   desk={desk}
                   jobs={internal}
-                  tls={tls}
+                  tls={isBo ? docTls : tls}
                   members={members}
                   team={team}
                   onPatchJob={patchJob}
