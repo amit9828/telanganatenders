@@ -5,12 +5,22 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { toast } from 'sonner';
 import CompactTenderCard from '@/components/workflow/CompactTenderCard';
-import { workflowFetch } from '@/components/workflow/api';
+import { openWorkflowFile, workflowFetch } from '@/components/workflow/api';
 import { groupBoSubmitted } from '@/lib/bo-team';
 
 const GEM = [
+  ['SUBMITTED', 'Submitted'],
   ['TECHNICAL_EVALUATION', 'Technical evaluation'],
   ['FINANCIAL_EVALUATION', 'Financial evaluation'],
 ];
@@ -21,30 +31,34 @@ const BUCKETS = [
   ['financial', 'Financial Evaluation'],
 ];
 
+function receiptBadge(job) {
+  if (!job?.receipt_otp_required && !job?.receipt_verification_status) return null;
+  const verified = job.receipt_verification_status === 'VERIFIED';
+  return (
+    <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${verified ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+      {verified ? 'Verified' : 'Pending'}
+    </span>
+  );
+}
+
 export default function BoSubmittedBoard({ jobs = [], onPatchJob, onRemoveJob, readOnly = false }) {
   const [drafts, setDrafts] = useState({});
   const [busyId, setBusyId] = useState('');
+  const [outcome, setOutcome] = useState(null);
+  const [winPrice, setWinPrice] = useState('');
+  const [winRemarks, setWinRemarks] = useState('');
 
-  const draft = (id) => drafts[id] || {
-    gem_status: 'TECHNICAL_EVALUATION',
-    competitors: [
-      { rank: 'L1', name: '', price: '' },
-      { rank: 'L2', name: '', price: '' },
-      { rank: 'L3', name: '', price: '' },
-    ],
-    our_rank: '',
-    remarks: '',
-  };
-
+  const draft = (id) => drafts[id] || { gem_status: 'SUBMITTED', remarks: '' };
   const setDraft = (id, patch) => setDrafts((prev) => ({ ...prev, [id]: { ...draft(id), ...patch } }));
 
   const saveDaily = async (job) => {
+    const row = draft(job._id);
     setBusyId(job._id);
     try {
       const data = await workflowFetch(`/api/workflow/jobs/${job._id}/bo-tracking`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(draft(job._id)),
+        body: JSON.stringify({ gem_status: row.gem_status, remarks: row.remarks }),
       });
       if (data?.job) onPatchJob?.(data.job);
       toast.success('Daily status saved.');
@@ -55,21 +69,42 @@ export default function BoSubmittedBoard({ jobs = [], onPatchJob, onRemoveJob, r
     }
   };
 
-  const finish = async (job, result) => {
-    const l1 = window.prompt(result === 'WON' ? 'L1 price' : `Confirm ${result}? Type the result to confirm.`, result === 'WON' ? '' : '');
-    if (result !== 'WON' && l1 !== result) return;
-    if (result === 'WON' && !(Number(l1) > 0)) return toast.error('L1 price is required.');
-    if (!window.confirm(`Record ${result} for ${job.bid_no || 'this bid'}?`)) return;
+  const openReceipt = async (job) => {
+    try {
+      await openWorkflowFile(job._id, 'receipt');
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
+  const closeOutcome = () => {
+    setOutcome(null);
+    setWinPrice('');
+    setWinRemarks('');
+  };
+
+  const commitOutcome = async () => {
+    if (!outcome?.job) return;
+    const { job, result } = outcome;
+    const price = Number(String(winPrice).replace(/,/g, '').trim());
+    if (result === 'WON' && !(price > 0)) {
+      toast.error('Winning price is required.');
+      return;
+    }
     setBusyId(job._id);
     try {
       const data = await workflowFetch(`/api/workflow/jobs/${job._id}/bo-tracking`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ result, l1_price: result === 'WON' ? Number(l1) : undefined }),
+        body: JSON.stringify({
+          result,
+          ...(result === 'WON' ? { l1_price: price, remarks: winRemarks } : {}),
+        }),
       });
       if (data?.archived) onRemoveJob?.(job._id);
       else if (data?.job) onPatchJob?.(data.job);
       toast.success(`${result} recorded.`);
+      closeOutcome();
     } catch (err) {
       toast.error(err.message);
     } finally {
@@ -82,40 +117,42 @@ export default function BoSubmittedBoard({ jobs = [], onPatchJob, onRemoveJob, r
   const renderJob = (job) => {
     const row = draft(job._id);
     const log = [...(job.bo_tracking_log || [])].reverse();
+    const badge = receiptBadge(job);
     return (
       <div key={job._id} className="space-y-2 rounded-xl border border-slate-200 p-3">
         <CompactTenderCard job={job} showClientName />
+        {(job.receipt || badge) && (
+          <div className="flex flex-wrap items-center gap-2">
+            {job.receipt && (
+              <Button type="button" size="sm" variant="outline" className="h-7 text-[10px]" onClick={() => openReceipt(job)}>
+                Open receipt PDF
+              </Button>
+            )}
+            {badge}
+          </div>
+        )}
         <ul className="text-[11px] text-slate-600 space-y-1 max-h-28 overflow-y-auto">
-          {log.map((entry) => (
-            <li key={entry.id}>{new Date(entry.at).toLocaleString()} · {entry.gem_status} · {entry.remarks || ''}</li>
-          ))}
+          {log.map((entry) => {
+            const who = entry.actor?.name || entry.actor?.email || entry.actor?.emp_id || '';
+            return (
+              <li key={entry.id}>
+                {new Date(entry.at).toLocaleString()} · {entry.gem_status || 'Update'}
+                {who ? ` · ${who}` : ''}
+                {entry.remarks ? ` · ${entry.remarks}` : ''}
+              </li>
+            );
+          })}
         </ul>
         {!readOnly && (
           <>
             <select className="h-8 w-full rounded-md border px-2 text-xs" value={row.gem_status} onChange={(e) => setDraft(job._id, { gem_status: e.target.value })}>
               {GEM.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
-            <Input placeholder="Our rank (L1/L2/L3)" value={row.our_rank} onChange={(e) => setDraft(job._id, { our_rank: e.target.value })} />
-            {row.competitors.map((competitor, index) => (
-              <div key={competitor.rank} className="grid grid-cols-3 gap-1">
-                <span className="text-xs font-bold self-center">{competitor.rank}</span>
-                <Input placeholder="Name" value={competitor.name} onChange={(e) => {
-                  const competitors = row.competitors.slice();
-                  competitors[index] = { ...competitor, name: e.target.value };
-                  setDraft(job._id, { competitors });
-                }} />
-                <Input placeholder="Price" value={competitor.price} onChange={(e) => {
-                  const competitors = row.competitors.slice();
-                  competitors[index] = { ...competitor, price: e.target.value };
-                  setDraft(job._id, { competitors });
-                }} />
-              </div>
-            ))}
             <Textarea rows={2} placeholder="Remarks" value={row.remarks} onChange={(e) => setDraft(job._id, { remarks: e.target.value })} />
             <Button size="sm" disabled={busyId === job._id} onClick={() => saveDaily(job)}>Save daily status</Button>
             <div className="flex gap-2">
               {['WON', 'LOST', 'CANCELLED'].map((result) => (
-                <Button key={result} size="sm" variant="outline" disabled={busyId === job._id} onClick={() => finish(job, result)}>{result}</Button>
+                <Button key={result} size="sm" variant="outline" disabled={busyId === job._id} onClick={() => setOutcome({ job, result })}>{result}</Button>
               ))}
             </div>
           </>
@@ -126,7 +163,7 @@ export default function BoSubmittedBoard({ jobs = [], onPatchJob, onRemoveJob, r
 
   return (
     <div className="space-y-3">
-      <h3 className="font-bold text-[#0A2647]">BO submitted board</h3>
+      <h3 className="font-bold text-[#0A2647]">BO Track</h3>
       <Tabs defaultValue="submitted">
         <TabsList className="flex flex-wrap h-auto">
           {BUCKETS.map(([value, label]) => (
@@ -143,6 +180,29 @@ export default function BoSubmittedBoard({ jobs = [], onPatchJob, onRemoveJob, r
           </TabsContent>
         ))}
       </Tabs>
+
+      <AlertDialog open={Boolean(outcome)} onOpenChange={(open) => { if (!open) closeOutcome(); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{outcome?.result === 'WON' ? 'Winning price' : `Record ${outcome?.result || ''}`}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {outcome?.result === 'WON'
+                ? `Enter the winning bid price for ${outcome?.job?.bid_no || 'this bid'}. Remarks are optional.`
+                : `Record ${outcome?.result || ''} for ${outcome?.job?.bid_no || 'this bid'}?`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {outcome?.result === 'WON' && (
+            <div className="space-y-2">
+              <Input type="number" min="1" inputMode="decimal" placeholder="Winning / L1 bid price" value={winPrice} onChange={(e) => setWinPrice(e.target.value)} />
+              <Textarea rows={2} placeholder="Remarks" value={winRemarks} onChange={(e) => setWinRemarks(e.target.value)} />
+            </div>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <Button onClick={commitOutcome} disabled={busyId === outcome?.job?._id}>Confirm</Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

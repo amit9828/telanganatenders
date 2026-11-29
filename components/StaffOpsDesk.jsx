@@ -60,7 +60,7 @@ import {
 } from 'lucide-react';
 
 const GM_TABS = [
-  'live', 'suggestion-bar', 'quote-approval', 'doc-team', 'internal', 'submitted', 'bid-support', 'archive',
+  'live', 'suggestion-bar', 'quote-approval', 'doc-team', 'internal', 'submitted', 'queries', 'bid-support', 'archive',
   'bid-report', 'clients', 'officers', 'team',
   'pricing', 'alerts', 'chat',
 ];
@@ -68,7 +68,7 @@ const TL_TABS = [
   'publisher', 'doc-team', 'internal', 'clients', 'team', 'alerts', 'chat',
 ];
 const BO_TABS = [
-  'live', 'suggestion-bar', 'quotations', 'internal', 'submitted', 'queries', 'bo-submitted', 'team', 'alerts', 'chat',
+  'live', 'suggestion-bar', 'quotations', 'internal', 'queries', 'bo-submitted', 'clients', 'team', 'alerts', 'chat',
 ];
 
 export default function StaffOpsDesk({ desk }) {
@@ -169,7 +169,10 @@ export default function StaffOpsDesk({ desk }) {
     if (tab === 'internal') want.add('internal');
     if (tab === 'quotations' || tab === 'quote-approval') want.add('quotation');
     if (tab === 'queries') want.add('queries');
-    if (tab === 'bo-submitted') want.add('bo-submitted');
+    if (tab === 'bo-submitted') {
+      want.add('bo-submitted');
+      want.add('winning');
+    }
     if (tab === 'submitted') {
       want.add('submitted');
       want.add('winning');
@@ -288,10 +291,10 @@ export default function StaffOpsDesk({ desk }) {
           { value: 'quotations', label: 'Quotations', icon: ClipboardList, color: 'blue' },
           { value: 'internal', label: 'Checklist & Submit', icon: ClipboardList, color: 'blue' },
           { value: 'queries', label: 'Queries', icon: MessageSquare, color: 'amber' },
-          { value: 'submitted', label: 'Submitted', icon: FileText, color: 'emerald' },
-          { value: 'bo-submitted', label: 'BO Tracking', icon: FileText, color: 'teal' },
+          { value: 'bo-submitted', label: 'Submitted Bids', icon: FileText, color: 'teal' },
         ] },
         { id: 'team', label: 'Team', items: [
+          { value: 'clients', label: 'Clients DB', icon: Briefcase, color: 'navy' },
           { value: 'team', label: 'Team', icon: Users, color: 'blue' },
           { value: 'alerts', label: 'Alerts', icon: BellRing, color: 'navy' },
           { value: 'chat', label: 'Chat', icon: MessageSquare, color: 'navy' },
@@ -306,6 +309,7 @@ export default function StaffOpsDesk({ desk }) {
           { value: 'doc-team', label: 'Doc Team', icon: ClipboardList, color: 'navy' },
           { value: 'internal', label: 'Internal Board', icon: ClipboardList, color: 'blue' },
           { value: 'submitted', label: 'Submitted', icon: FileText, color: 'emerald' },
+          { value: 'queries', label: 'Queries', icon: MessageSquare, color: 'amber' },
           { value: 'bid-support', label: 'Bid Support', icon: UploadCloud, color: 'blue' },
           { value: 'archive', label: 'Archive', icon: Archive, color: 'slate' },
         ] },
@@ -514,14 +518,19 @@ export default function StaffOpsDesk({ desk }) {
                   )}
                 </TabsContent>
               )}
-              {isBo && (
+              {(isBo || isGm) && (
                 <TabsContent value="queries">
-                  <BoQueriesBoard jobs={queryJobs.length ? queryJobs : internal} team={team} onRefresh={() => load('queries')} />
+                  <BoQueriesBoard
+                    jobs={isGm ? queryJobs : (queryJobs.length ? queryJobs : internal)}
+                    onRefresh={() => load('queries')}
+                    readOnly={isGm}
+                  />
                 </TabsContent>
               )}
               {isBo && (
-                <TabsContent value="bo-submitted">
+                <TabsContent value="bo-submitted" className="space-y-6">
                   <BoSubmittedBoard jobs={submitted} onPatchJob={patchJob} onRemoveJob={removeJob} />
+                  <WinningBidsBoard jobs={winningJobs} showClientName />
                 </TabsContent>
               )}
               <TabsContent value="internal">
@@ -537,7 +546,7 @@ export default function StaffOpsDesk({ desk }) {
                   actorIsBoTl={isBoTl}
                 />
               </TabsContent>
-              {!isTl && (
+              {isGm && (
                 <TabsContent value="submitted" className="space-y-6">
                   <SubmittedTrackingBoard
                     jobs={submitted}
@@ -565,7 +574,7 @@ export default function StaffOpsDesk({ desk }) {
                   <BidReportDesk initialJobId={bidReportJobId} />
                 </TabsContent>
               )}
-              {(isGm || isTl) && (
+              {(isGm || isTl || isBo) && (
                 <TabsContent value="clients">
                   <Card className="tender-shadow border-t-4 border-t-blue-600">
                     <CardHeader className="bg-blue-50/50 border-b pb-4">

@@ -26,7 +26,7 @@ import { isMdSessionCookie, mdSessionValue } from '@/lib/desk-cookie';
 import { BID_NUMBER_FORMAT_MESSAGE, DUPLICATE_BID_MESSAGE, parseBidNumber } from '@/lib/bid-number';
 import { normalizeIsoDate } from '@/lib/doc-task-dates';
 import { hashPassword, isHashedPassword, verifyPassword } from '@/lib/password';
-import { isBoTl } from '@/lib/designations';
+import { isBoActor, isBoTl } from '@/lib/designations';
 
 function recordedPaymentAmount(payment) {
   const raw = payment?.amount ?? payment?.total_amount ?? payment?.order_amount;
@@ -495,7 +495,8 @@ async function handleGET(request, { params }, attempt = 1) {
       const lead = await leadershipCaller(request);
       const sessionEmail = await resolveClientEmail(request);
       const requested = String(searchParams.get('email') || '').trim().toLowerCase();
-      const email = lead.ok ? (requested || sessionEmail) : sessionEmail;
+      const canReadClient = lead.ok || isBoActor(lead.actor);
+      const email = canReadClient ? (requested || sessionEmail) : sessionEmail;
       if (!email || !docId) return json({ error: 'Sign in required.' }, 401);
 
       const user = await db.collection('users').findOne(
@@ -813,7 +814,7 @@ async function handleGET(request, { params }, attempt = 1) {
     
     if (path === 'users/approved' || path === 'api/users/approved') {
       const browse = await leadershipCaller(request);
-      const staffBrowse = browse.ok || browse.actor?.role === 'EMPLOYEE' || Boolean(browse.actor?.empId);
+      const staffBrowse = browse.ok || isBoActor(browse.actor) || browse.actor?.role === 'EMPLOYEE' || Boolean(browse.actor?.empId);
       
       // 🚀 FIX 1: ఇక్కడ TL, Employee కి కూడా యాక్సెస్ ఇచ్చాం
       if (!staffBrowse) return json({ error: 'Only staff can view clients.' }, 403);
@@ -866,7 +867,7 @@ async function handleGET(request, { params }, attempt = 1) {
       const oid = asRequestObjectId(pathArray[1]);
       if (!oid) return json({ error: 'Invalid Request ID' }, 400);
       const actor = await resolveActorRole(request);
-      const canStaff = actor.role === 'MD' || isGmActor(actor);
+      const canStaff = actor.role === 'MD' || isGmActor(actor) || isBoActor(actor);
       const clientEmail = canStaff ? null : await resolveClientEmail(request);
       const doc = await db.collection('client_requests').findOne({ _id: oid });
       if (!doc) return documentError(request, { status: 404, code: 'REQUEST_NOT_FOUND', message: 'This request no longer exists.' });
@@ -884,7 +885,7 @@ async function handleGET(request, { params }, attempt = 1) {
     if (path === 'client-requests' || path === 'api/client-requests') {
       const email = String(searchParams.get('email') || '').trim().toLowerCase();
       const actor = await resolveActorRole(request);
-      const canStaffList = actor.role === 'MD' || isGmActor(actor);
+      const canStaffList = actor.role === 'MD' || isGmActor(actor) || isBoActor(actor);
       let query = {};
       if (email) {
         const clientEmail = await resolveClientEmail(request);
@@ -1174,7 +1175,8 @@ async function handleGET(request, { params }, attempt = 1) {
       const lead = await leadershipCaller(request);
       const sessionEmail = await resolveClientEmail(request);
       const requested = String(searchParams.get('email') || '').trim();
-      const ident = lead.ok && requested ? requested : sessionEmail;
+      const canReadClient = lead.ok || isBoActor(lead.actor);
+      const ident = canReadClient && requested ? requested : sessionEmail;
       if (!ident) return json({ error: 'Sign in required.' }, 401);
 
       const found = await findExistingClient(db, ident);

@@ -13,6 +13,10 @@ import {
   validateCompetitors,
   boSubmittedBucket,
   groupBoSubmitted,
+  buildQuery,
+  buildBoTrackingEntry,
+  queryAlertRecipients,
+  canResolveBoQuery,
 } from '../lib/bo-team.js';
 import { canEnterDesk, deskOf } from '../lib/desk-of.js';
 import { impersonationAllows } from '../lib/desk-cookie.js';
@@ -169,6 +173,66 @@ test('BO submitted bids split into three buckets without dropping any', () => {
   assert.deepEqual(groups.technical.map((j) => j._id), ['b', 'e']);
   assert.deepEqual(groups.financial.map((j) => j._id), ['c', 'd']);
   assert.equal(groups.submitted.length + groups.technical.length + groups.financial.length, jobs.length);
+});
+
+test('a raised query records who raised it and leaves the resolver empty', () => {
+  const query = buildQuery({
+    type: 'MISSING_DOC',
+    title: 'GST certificate',
+    description: 'Please upload it',
+    raisedBy: { empId: 'M1', name: 'Mina', email: 'mina@example.com' },
+  });
+  assert.equal(query.resolver, null);
+  assert.equal(query.status, 'OPEN');
+  assert.equal(query.raised_by.emp_id, 'M1');
+  assert.equal(query.raised_by.name, 'Mina');
+  const kept = buildQuery({
+    type: 'OTHER',
+    title: 'Old',
+    description: '',
+    raisedBy: { emp_id: 'M2' },
+    resolver: { emp_id: 'M9', name: 'Old resolver' },
+  });
+  assert.equal(kept.resolver.emp_id, 'M9');
+});
+
+test('daily GeM tracking does not need competitors, and old lists still validate', () => {
+  const daily = buildBoTrackingEntry({
+    actor: { empId: 'B1', name: 'Bo' },
+    gemStatus: 'SUBMITTED',
+    remarks: 'Filed on GeM',
+  });
+  assert.equal(daily.ok, true);
+  assert.equal(daily.entry.gem_status, 'SUBMITTED');
+  assert.deepEqual(daily.entry.competitors, []);
+  assert.equal(daily.entry.our_rank, null);
+  assert.equal(daily.entry.remarks, 'Filed on GeM');
+  const legacy = buildBoTrackingEntry({
+    actor: { empId: 'B1' },
+    gemStatus: 'RESULT',
+    competitors: [{ rank: 'L1', name: 'Rival', price: '100' }],
+    ourRank: 'L2',
+  });
+  assert.equal(legacy.ok, true);
+  assert.equal(legacy.entry.competitors[0].name, 'Rival');
+  assert.equal(buildBoTrackingEntry({ gemStatus: 'NOPE' }).ok, false);
+});
+
+test('query alerts reach the whole BO team, GM, and MD, and only BO can resolve', () => {
+  const recipients = queryAlertRecipients([
+    { emp_id: 'B1', designation: 'BO_TL' },
+    { emp_id: 'B2', designation: 'BO', role: 'EMPLOYEE' },
+    { emp_id: 'G1', role: 'GM' },
+    { emp_id: 'T1', designation: 'DOC_TEAM_TL' },
+    { emp_id: 'X1', designation: 'BO_MEMBER', active: false },
+    { emp_id: 'D1', designation: 'GM', deleted: true },
+  ]);
+  assert.deepEqual(recipients, ['B1', 'B2', 'G1', 'MD']);
+  assert.equal(canResolveBoQuery({ designation: 'BO_MEMBER', role: 'EMPLOYEE' }), true);
+  assert.equal(canResolveBoQuery({ designation: 'BO_TL' }), true);
+  assert.equal(canResolveBoQuery({ role: 'GM', designation: 'GM' }), false);
+  assert.equal(canResolveBoQuery({ role: 'MD' }), false);
+  assert.equal(canResolveBoQuery({ designation: 'DOC_TEAM_MEMBER' }), false);
 });
 
 test('staff passwords are hashed and legacy plain text still verifies', () => {

@@ -24,21 +24,26 @@ export default function WinningBidsBoard({
       icon: 'file',
       onClick: () => window.open(driveLink, '_blank', 'noopener,noreferrer'),
     }] : [];
+    const price = Number(job.l1_price);
     return (
-      <CompactTenderCard
-        key={job._id}
-        job={job}
-        showClientName={showName}
-        showWinBadge
-        progress={(
-          <TrackingProgressBar
-            job={job}
-            stages={barStages}
-            activeLabel={activeLabel}
-          />
+      <div key={job._id} className="space-y-1">
+        <CompactTenderCard
+          job={job}
+          showClientName={showName}
+          showWinBadge
+          progress={(
+            <TrackingProgressBar
+              job={job}
+              stages={barStages}
+              activeLabel={activeLabel}
+            />
+          )}
+          actions={[...docActions, ...driveAction]}
+        />
+        {price > 0 && (
+          <p className="px-1 text-xs font-semibold text-emerald-800">Winning price: ₹{price.toLocaleString('en-IN')}</p>
         )}
-        actions={[...docActions, ...driveAction]}
-      />
+      </div>
     );
   };
 

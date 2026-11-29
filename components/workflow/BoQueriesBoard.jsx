@@ -7,7 +7,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { toast } from 'sonner';
 import { workflowFetch } from '@/components/workflow/api';
 
-function QueryRow({ job, query, team, onChanged, readOnly = false }) {
+function QueryRow({ job, query, onChanged, readOnly = false }) {
   const [remarks, setRemarks] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -38,7 +38,7 @@ function QueryRow({ job, query, team, onChanged, readOnly = false }) {
       </div>
       <p className="text-xs text-slate-600">{query.description}</p>
       <p className="text-[11px] text-slate-500">
-        Raised by {query.raised_by?.name || query.raised_by?.email || 'BO'} · Resolver {query.resolver?.name || 'unassigned'}
+        Raised by {query.raised_by?.name || query.raised_by?.email || 'BO'}
       </p>
       {query.resolution_remarks && <p className="text-xs text-emerald-700">Resolved: {query.resolution_remarks}</p>}
       {query.status === 'OPEN' && !readOnly && (
@@ -47,14 +47,6 @@ function QueryRow({ job, query, team, onChanged, readOnly = false }) {
           <div className="flex flex-wrap gap-2">
             <Button size="sm" disabled={busy} onClick={() => patch('resolve')}>Resolve</Button>
             <Button size="sm" variant="outline" disabled={busy} onClick={() => patch('escalate')}>Escalate</Button>
-            <select
-              className="h-8 rounded-md border px-2 text-xs"
-              defaultValue=""
-              onChange={(e) => { if (e.target.value) patch('reassign', { resolver_emp_id: e.target.value }); }}
-            >
-              <option value="">Reassign</option>
-              {team.map((member) => <option key={member.emp_id} value={member.emp_id}>{member.name}</option>)}
-            </select>
           </div>
         </>
       )}
@@ -62,11 +54,10 @@ function QueryRow({ job, query, team, onChanged, readOnly = false }) {
   );
 }
 
-export default function BoQueriesBoard({ jobs = [], team = [], onRefresh, readOnly = false }) {
+export default function BoQueriesBoard({ jobs = [], onRefresh, readOnly = false }) {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [jobId, setJobId] = useState('');
-  const [resolver, setResolver] = useState('');
   const [file, setFile] = useState(null);
   const [filter, setFilter] = useState('OPEN');
 
@@ -77,7 +68,6 @@ export default function BoQueriesBoard({ jobs = [], team = [], onRefresh, readOn
     form.append('title', title);
     form.append('description', description);
     form.append('type', 'MISSING_DOC');
-    if (resolver) form.append('resolver_emp_id', resolver);
     if (file) form.append('evidence', file);
     try {
       await workflowFetch(`/api/workflow/jobs/${jobId}/queries`, { method: 'POST', body: form });
@@ -106,10 +96,6 @@ export default function BoQueriesBoard({ jobs = [], team = [], onRefresh, readOn
           <option value="">Job</option>
           {jobs.map((job) => <option key={job._id} value={job._id}>{job.bid_no || job.title}</option>)}
         </select>
-        <select className="h-9 rounded-md border px-2 text-sm" value={resolver} onChange={(e) => setResolver(e.target.value)}>
-          <option value="">Resolver</option>
-          {team.map((member) => <option key={member.emp_id} value={member.emp_id}>{member.name}</option>)}
-        </select>
         <Input placeholder="Title" value={title} onChange={(e) => setTitle(e.target.value)} required />
         <Input type="file" accept="application/pdf,image/png,image/jpeg,image/webp" onChange={(e) => setFile(e.target.files?.[0] || null)} />
         <Textarea className="sm:col-span-2" rows={2} placeholder="What is missing?" value={description} onChange={(e) => setDescription(e.target.value)} />
@@ -127,7 +113,7 @@ export default function BoQueriesBoard({ jobs = [], team = [], onRefresh, readOn
           <section key={job._id} className="space-y-2">
             <h4 className="text-sm font-bold text-[#0A2647]">{job.bid_no || job.title}</h4>
             {queries.map((query) => (
-              <QueryRow key={query.id} job={job} query={query} team={team} onChanged={onRefresh} readOnly={readOnly} />
+              <QueryRow key={query.id} job={job} query={query} onChanged={onRefresh} readOnly={readOnly} />
             ))}
           </section>
         );
