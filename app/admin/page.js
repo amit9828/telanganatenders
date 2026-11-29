@@ -11,6 +11,7 @@ import BidReportDesk from '@/components/BidReportDesk';
 import WhatsAppVerifiedBadge from '@/components/WhatsAppVerifiedBadge';
 import DashboardNav from '@/components/DashboardNav';
 import PricingMasterPanel from '@/components/PricingMasterPanel';
+import AchievementsSetup from '@/components/AchievementsSetup';
 import ThirdPartyLeadsPanel from '@/components/ThirdPartyLeadsPanel';
 import InternalTrackingBoard from '@/components/workflow/InternalTrackingBoard';
 import BoAuditPanel from '@/components/workflow/BoAuditPanel';
@@ -1969,6 +1970,7 @@ export default function AdminPage() {
 
           <TabsContent value="settings" className="mt-4">
             <BrandSettings token={token} />
+            <AchievementsSetup token={token} />
           </TabsContent>
         </Tabs>
         </div>

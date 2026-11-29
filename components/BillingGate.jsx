@@ -21,7 +21,13 @@ function readIntent() {
     bidCount: Number(sessionStorage.getItem('tt_pending_bid_count')) || undefined,
     months: Number(sessionStorage.getItem('tt_pending_months')) || undefined,
     tenderId: sessionStorage.getItem('tt_pending_tender') || undefined,
+    pricingChannel: sessionStorage.getItem('tt_pending_pricing_channel') === 'homepage' ? 'homepage' : 'dashboard',
   };
+}
+
+export function rememberPricingChannel(channel) {
+  if (typeof window === 'undefined') return;
+  sessionStorage.setItem('tt_pending_pricing_channel', channel === 'homepage' ? 'homepage' : 'dashboard');
 }
 
 function rupee(value) {
@@ -39,6 +45,7 @@ export async function createBillingCheckout(intent) {
       bid_count: intent.bidCount,
       months: intent.months,
       tender_id: intent.tenderId,
+      pricing_channel: intent.pricingChannel === 'homepage' ? 'homepage' : 'dashboard',
     }),
   });
   const data = await res.json();
@@ -98,8 +105,10 @@ export default function BillingGate({ user, onBack }) {
       )}
       <GrowthPartnerPricing
         access={access}
+        channel="dashboard"
         onSubscribe={(intent) => {
-          quoteCheckout(intent);
+          rememberPricingChannel('dashboard');
+          quoteCheckout({ ...intent, pricingChannel: 'dashboard' });
         }}
       />
       <Dialog open={Boolean(summary)} onOpenChange={(open) => { if (!open) setSummary(null); }}>
