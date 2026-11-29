@@ -462,7 +462,7 @@ export default function StaffOpsDesk({ desk }) {
                             <CompactTenderCard
                               job={{ ...j, display_status: 'Pending Approval' }}
                               showClientName
-                              actions={workflowDocActions(j, (job, slot) => openWorkflowFile(job._id, slot).catch((err) => toast.error(err.message || 'Could not open file')), viewerFromDesk(desk, selfId))}
+                              actions={workflowDocActions(j, (job, slot) => openWorkflowFile(job._id, slot).catch((err) => toast.error(err.message || 'Could not open file')), viewerFromDesk(desk, selfId, { boTl: isBoTl }))}
                             />
                             <Button
                               type="button"

@@ -327,12 +327,20 @@ function InternalTrackingBoard({
 
   const renderJobCard = (job) => {
     const cardBusy = busyId === job._id;
-    const viewer = viewerFromDesk(desk, actorEmpId);
+    const viewer = viewerFromDesk(desk, actorEmpId, { boTl: actorIsBoTl });
     const prepOpen = canViewPrepFiles(viewer, job);
     const prepLock = prepLockLabel(job.status);
     const actions = [
       ...workflowDocActions(job, openFile, viewer),
     ];
+    if (desk === 'bo' && job.drive_bid_folder_link) {
+      const driveLink = job.drive_bid_folder_link;
+      actions.push({
+        label: 'Open Drive folder',
+        icon: 'file',
+        onClick: () => window.open(driveLink, '_blank', 'noopener,noreferrer'),
+      });
+    }
     if (desk === 'bo' && job.status === 'MD_CHECKLIST') {
       actions.push({
         label: 'Upload Checklist PDF + Doc TL',

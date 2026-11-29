@@ -28,6 +28,7 @@ import {
 import { suggestionBlock, isTenderOutdated } from '../lib/suggestion-policy.js';
 import { buildSuggestionReport, mergeSuggestionSources } from '../lib/suggestion-report.js';
 import { canViewClientSuggestions } from '../lib/bo-team.js';
+import { canViewPrepFiles, prepLockLabel, viewerFromDesk } from '../lib/prep-access.js';
 import { canEnterDesk, deskOf } from '../lib/desk-of.js';
 import { impersonationAllows } from '../lib/desk-cookie.js';
 import { hashPassword, isHashedPassword, verifyPassword } from '../lib/password.js';
@@ -390,6 +391,24 @@ test('MD, GM, and BO can view client suggestion history; Doc staff cannot', () =
   assert.equal(canViewClientSuggestions({ role: 'EMPLOYEE', designation: 'BO_MEMBER' }), true);
   assert.equal(canViewClientSuggestions({ role: 'EMPLOYEE', designation: 'DOC_TEAM_TL' }), false);
   assert.equal(canViewClientSuggestions(null), false);
+});
+
+test('BO team can open prepared bid files from Ready for BO Submission onward', () => {
+  const job = { status: 'MD_SUBMIT', assigned_emp_id: 'DOC1', prep_files: [{ slot: 'a' }, { slot: 'b' }] };
+  const tl = { role: 'EMPLOYEE', empId: 'BOTL1', designation: 'BO_TL' };
+  const member = { role: 'EMPLOYEE', empId: 'BOM1', designation: 'BO_MEMBER' };
+  for (const status of ['MD_SUBMIT', 'AWAITING_RECEIPT', 'SUBMITTED']) {
+    const row = { ...job, status };
+    assert.equal(canViewPrepFiles(tl, row), true, status);
+    assert.equal(canViewPrepFiles(member, row), true, status);
+  }
+  assert.equal(canViewPrepFiles({ role: 'EMPLOYEE', empId: 'DOC9', designation: 'DOC_TEAM_MEMBER' }, job), false);
+  assert.equal(canViewPrepFiles({ role: 'MD', empId: null }, job), true);
+  assert.equal(prepLockLabel('MD_SUBMIT'), 'Locked: Pending BO Submission');
+  assert.equal(prepLockLabel('AWAITING_RECEIPT'), 'Locked: Pending BO Submission');
+  assert.equal(prepLockLabel('MD_SUBMIT').includes('MD Submit'), false);
+  assert.equal(viewerFromDesk('bo', 'BOTL1', { boTl: true }).designation, 'BO_TL');
+  assert.equal(viewerFromDesk('bo', 'BOM1').designation, 'BO_MEMBER');
 });
 
 test('staff passwords are hashed and legacy plain text still verifies', () => {
