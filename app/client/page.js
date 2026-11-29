@@ -118,6 +118,9 @@ export default function ClientDashboard() {
   const [liveTenderPage, setLiveTenderPage] = useState(1);
   const liveTendersRef = useRef(null);
   const [quotationJob, setQuotationJob] = useState(null);
+  const [rejectJob, setRejectJob] = useState(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejecting, setRejecting] = useState(false);
   const [quotationFile, setQuotationFile] = useState(null);
   const [buying, setBuying] = useState(false);
   const [alertReplyText, setAlertReplyText] = useState({}); 
@@ -1057,20 +1060,34 @@ export default function ClientDashboard() {
     }
   };
 
-  const handleRejectWorkflowJob = async (job) => {
-    if (!confirm('Reject this tender suggestion? It will leave your Recommended list.')) return;
+  const handleRejectWorkflowJob = (job) => {
+    setRejectReason('');
+    setRejectJob(job);
+  };
+
+  const submitRejectWorkflowJob = async () => {
+    const job = rejectJob;
+    const reason = rejectReason.trim();
+    if (!job) return;
+    if (!reason) return toast.error('Please tell us why you are rejecting this tender.');
+    setRejecting(true);
     try {
       const res = await fetch(`/api/workflow/jobs/${job._id}/client-reject`, {
         method: 'POST',
         headers: clientHeaders({ 'Content-Type': 'application/json' }),
         credentials: 'include',
+        body: JSON.stringify({ reason }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Reject failed');
       toast.success('Rejected. The tender is no longer on your Recommended list.');
+      setRejectJob(null);
+      setRejectReason('');
       fetchClientData(email);
     } catch (e) {
       toast.error(e.message);
+    } finally {
+      setRejecting(false);
     }
   };
 
@@ -2043,6 +2060,29 @@ if (userData && !session?.user?.is_bypass && gateStep !== 'billing' && userData.
               </Card>
             )}
 
+            <Dialog open={Boolean(rejectJob)} onOpenChange={(open) => { if (!open && !rejecting) { setRejectJob(null); setRejectReason(''); } }}>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>Reject this tender suggestion</DialogTitle>
+                  <DialogDescription>
+                    {rejectJob?.bid_no || rejectJob?.title || 'This tender'} will leave your Recommended list. Please tell us why.
+                  </DialogDescription>
+                </DialogHeader>
+                <Textarea
+                  rows={4}
+                  required
+                  placeholder="Reason for rejecting (required)"
+                  value={rejectReason}
+                  onChange={(e) => setRejectReason(e.target.value)}
+                />
+                <DialogFooter>
+                  <Button variant="outline" disabled={rejecting} onClick={() => { setRejectJob(null); setRejectReason(''); }}>Cancel</Button>
+                  <Button className="bg-red-600 hover:bg-red-700" disabled={rejecting || !rejectReason.trim()} onClick={submitRejectWorkflowJob}>
+                    {rejecting ? 'Rejecting…' : 'Reject'}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
             <Dialog open={Boolean(quotationJob)} onOpenChange={(open) => { if (!open) { setQuotationJob(null); setQuotationFile(null); } }}>
               <DialogContent>
                 <DialogHeader>

@@ -26,6 +26,7 @@ import OpsAlerts from '@/components/OpsAlerts';
 import TeamDirectoryPanel, { openStaffDesk } from '@/components/TeamDirectoryPanel';
 import ClientBidSupportPanel from '@/components/ClientBidSupportPanel';
 import OperationsStoragePanel from '@/components/OperationsStoragePanel';
+import ClientSuggestionHistoryDialog from '@/components/reports/ClientSuggestionHistoryDialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -90,6 +91,8 @@ export default function StaffOpsDesk({ desk }) {
   const [clients, setClients] = useState([]);
   const [team, setTeam] = useState([]);
   const [docTls, setDocTls] = useState([]);
+  const [suggestCounts, setSuggestCounts] = useState({});
+  const [historyClient, setHistoryClient] = useState(null);
   const [officers, setOfficers] = useState([]);
   const [officerSearch, setOfficerSearch] = useState('');
   const [savingOfficer, setSavingOfficer] = useState(false);
@@ -184,6 +187,7 @@ export default function StaffOpsDesk({ desk }) {
     if (tab === 'archive') want.add('archive');
     if (tab === 'officers') want.add('officers');
     if (tab === 'clients') want.add('clients');
+    if (tab === 'clients' && (desk === 'gm' || desk === 'bo')) want.add('suggest-counts');
     if (tab === 'team' || tab === 'chat' || !teamRef.current.length) want.add('team');
     if (want.size === 0 && !teamRef.current.length) want.add('team');
 
@@ -194,6 +198,10 @@ export default function StaffOpsDesk({ desk }) {
       }
       if (want.has('clients')) {
         tasks.clients = fetch('/api/users/approved?directory=1', { credentials: 'include', headers: staffHeaders() }).then((r) => r.json());
+      }
+      if (want.has('suggest-counts')) {
+        tasks.suggestCounts = fetch('/api/reports/client-suggestions?summary=1', { credentials: 'include', headers: staffHeaders() })
+          .then((r) => r.json()).catch(() => ({ counts: {} }));
       }
       if (want.has('team')) tasks.team = workflowFetch('/api/employees');
       if (want.has('doc-tls')) tasks.docTls = workflowFetch('/api/employees?scope=doc_tls').catch(() => ({ team: [] }));
@@ -219,6 +227,7 @@ export default function StaffOpsDesk({ desk }) {
       if (got.clients) setListIfChanged(setClients, got.clients.users || []);
       if (got.team) setListIfChanged(setTeam, got.team.team || []);
       if (got.docTls) setDocTls(got.docTls.team || []);
+      if (got.suggestCounts) setSuggestCounts(got.suggestCounts.counts || {});
       if (got.internal) setListIfChanged(setInternalJobs, got.internal.jobs || []);
       if (got.submitted) setListIfChanged(setSubmittedJobs, got.submitted.jobs || []);
       if (got.boSubmitted) setListIfChanged(setSubmittedJobs, got.boSubmitted.jobs || []);
@@ -603,6 +612,16 @@ export default function StaffOpsDesk({ desk }) {
                                 </div>
                                 <Badge className="bg-emerald-100 text-emerald-800 border-0"><CheckCircle2 className="w-3 h-3 mr-1" /> Active</Badge>
                               </div>
+                              {(isGm || isBo) && (
+                                <button
+                                  type="button"
+                                  title="View suggestion history & download PDF"
+                                  onClick={() => setHistoryClient({ email: client.email, name: client.company_name || client.name || client.email })}
+                                  className="mt-1 inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-bold text-blue-700 underline decoration-dotted underline-offset-2 ring-1 ring-blue-200 hover:bg-blue-100"
+                                >
+                                  Suggested: {suggestCounts[String(client.email || '').trim().toLowerCase()] || 0}
+                                </button>
+                              )}
                               <div className="flex flex-col sm:flex-row gap-2 mt-4 pt-4 border-t border-slate-100">
                                 {(client.drive_folder_link || client.drive_link) && (
                                   <Button size="sm" onClick={() => window.open(client.drive_folder_link || client.drive_link, '_blank')} variant="outline" className="flex-1 h-9">
@@ -733,6 +752,14 @@ export default function StaffOpsDesk({ desk }) {
           </div>
         </div>
       </main>
+      {(isGm || isBo) && (
+        <ClientSuggestionHistoryDialog
+          open={Boolean(historyClient)}
+          onOpenChange={(open) => { if (!open) setHistoryClient(null); }}
+          clientEmail={historyClient?.email || ''}
+          clientName={historyClient?.name || ''}
+        />
+      )}
     </div>
   );
 }

@@ -25,6 +25,9 @@ import {
   selfClaimPatch,
   MIN_PREP_FILES,
 } from '../lib/bo-team.js';
+import { suggestionBlock, isTenderOutdated } from '../lib/suggestion-policy.js';
+import { buildSuggestionReport, mergeSuggestionSources } from '../lib/suggestion-report.js';
+import { canViewClientSuggestions } from '../lib/bo-team.js';
 import { canEnterDesk, deskOf } from '../lib/desk-of.js';
 import { impersonationAllows } from '../lib/desk-cookie.js';
 import { hashPassword, isHashedPassword, verifyPassword } from '../lib/password.js';
@@ -307,6 +310,86 @@ test('BO TL Do it myself on submission stays at MD_SUBMIT and still needs submit
   assert.equal(actionStatusOk('confirm_receipt', { ...claimed, status: 'AWAITING_RECEIPT' }), true);
   assert.equal(nextStatusFor('confirm_receipt', {}), 'SUBMITTED');
   assert.ok(submitTenderError({ ...claimed, status: 'AWAITING_RECEIPT' }));
+});
+
+const EVENING_IST = new Date('2026-12-05T14:30:00Z'); // 20:00 IST on 2026-12-05
+
+test('suggestionBlock blocks Recommended, tracking, and outdated tenders', () => {
+  const open = '2026-12-20';
+  assert.equal(suggestionBlock({ jobs: [{ _id: 'a', status: 'AWAITING_CLIENT' }], lastDate: open, now: EVENING_IST }).code, 'RECOMMENDED');
+  for (const status of ['QUOTATION_REVIEW', 'MD_CHECKLIST', 'MAKER_PREP', 'MD_SUBMIT', 'SUBMITTED', 'WON']) {
+    assert.equal(suggestionBlock({ jobs: [{ _id: 'a', status }], lastDate: open, now: EVENING_IST }).code, 'TRACKING', status);
+  }
+  const outdated = suggestionBlock({ jobs: [], lastDate: '2026-12-04', now: EVENING_IST });
+  assert.equal(outdated.code, 'OUTDATED');
+  assert.match(outdated.error, /outdated \(closing date has passed\)/);
+});
+
+test('suggestionBlock allows deleted, archived, lost, stale-sheet-only, and same-job cases', () => {
+  const open = '2026-12-20';
+  assert.equal(suggestionBlock({ jobs: [], lastDate: open, now: EVENING_IST }), null);
+  assert.equal(suggestionBlock({ jobs: [{ _id: 'a', status: 'SUBMITTED', archived_at: new Date() }], lastDate: open, now: EVENING_IST }), null);
+  assert.equal(suggestionBlock({ jobs: [{ _id: 'a', status: 'AWAITING_CLIENT', deleted: true }], lastDate: open, now: EVENING_IST }), null);
+  assert.equal(suggestionBlock({ jobs: [{ _id: 'a', status: 'LOST' }, { _id: 'b', status: 'CANCELLED' }, { _id: 'c', status: 'LIVE' }], lastDate: open, now: EVENING_IST }), null);
+  assert.equal(suggestionBlock({ jobs: [{ _id: 'a', status: 'AWAITING_CLIENT' }], lastDate: open, excludeJobId: 'a', now: EVENING_IST }), null);
+});
+
+test('a tender closing today in IST is not outdated, even at 20:00 IST', () => {
+  assert.equal(isTenderOutdated('2026-12-05', EVENING_IST), false);
+  assert.equal(isTenderOutdated('12/05/2026', EVENING_IST), false);
+  assert.equal(isTenderOutdated(new Date('2026-12-05T00:00:00Z'), EVENING_IST), false);
+  assert.equal(isTenderOutdated(new Date('2026-12-04T18:30:00Z'), EVENING_IST), false);
+  assert.equal(isTenderOutdated('2026-12-04', EVENING_IST), true);
+  assert.equal(isTenderOutdated('2026-12-05', new Date('2026-12-05T18:30:01Z')), true);
+  assert.equal(isTenderOutdated('', EVENING_IST), false);
+});
+
+test('suggestion report counts, lags, and keeps the exact rejection reason', () => {
+  const t0 = new Date('2026-12-01T00:00:00Z');
+  const hours = (n) => new Date(t0.getTime() + n * 3600000);
+  const rows = [
+    { job_id: '1', client_email: 'c@x.com', suggested_at: t0, decision: 'ACCEPTED', decided_at: hours(10) },
+    { job_id: '2', client_email: 'c@x.com', suggested_at: hours(1), decision: 'REJECTED', decided_at: hours(3), rejection_reason: 'Too far away,  needs EMD' },
+    { job_id: '3', client_email: 'c@x.com', suggested_at: hours(2), decision: 'PENDING' },
+  ];
+  const { summary, rows: out } = buildSuggestionReport(rows, hours(26));
+  assert.deepEqual(
+    [summary.total_suggested, summary.accepted, summary.rejected, summary.pending],
+    [3, 1, 1, 1],
+  );
+  assert.equal(summary.avg_response_lag_hours, 6);
+  assert.deepEqual(out.map((r) => r.job_id), ['3', '2', '1']);
+  assert.equal(out[0].lag_ms, 24 * 3600000);
+  assert.equal(out[0].lag_label, '1d 0h');
+  assert.equal(out[1].lag_ms, 2 * 3600000);
+  assert.equal(out[1].rejection_reason, 'Too far away,  needs EMD');
+  assert.equal(out[2].rejection_reason, null);
+});
+
+test('suggestion sources merge without double counting a log and its dispatch', () => {
+  const at = new Date('2026-12-01T10:00:00Z');
+  const logs = [{ job_id: 'j1', client_email: 'C@X.com', bid_number: 'B1', title: 'Road', suggested_at: at, decision: 'REJECTED', decided_at: new Date('2026-12-02T10:00:00Z'), rejection_reason: 'No capacity' }];
+  const dispatches = [
+    { target_id: 'c@x.com', workflow_job_id: 'j1', message: '[JOB:j1] [BID: B1] Road', created_at: new Date(at.getTime() + 2000), client_reply: 'Client Rejected the Tender. Reason: No capacity' },
+    { target_id: 'c@x.com', message: '[JOB:old] [BID: B0] Bridge', created_at: new Date('2026-11-01T10:00:00Z') },
+  ];
+  const merged = mergeSuggestionSources({ logs, dispatches }, 'c@x.com');
+  assert.equal(merged.length, 2);
+  const kept = merged.find((r) => r.job_id === 'j1');
+  assert.equal(kept.rejection_reason, 'No capacity');
+  assert.equal(kept.decision, 'REJECTED');
+  const legacy = merged.find((r) => r.job_id === 'old');
+  assert.equal(legacy.bid_number, 'B0');
+  assert.equal(legacy.decision, 'PENDING');
+});
+
+test('MD, GM, and BO can view client suggestion history; Doc staff cannot', () => {
+  assert.equal(canViewClientSuggestions({ role: 'MD' }), true);
+  assert.equal(canViewClientSuggestions({ role: 'EMPLOYEE', designation: 'GM' }), true);
+  assert.equal(canViewClientSuggestions({ role: 'EMPLOYEE', designation: 'BO_TL' }), true);
+  assert.equal(canViewClientSuggestions({ role: 'EMPLOYEE', designation: 'BO_MEMBER' }), true);
+  assert.equal(canViewClientSuggestions({ role: 'EMPLOYEE', designation: 'DOC_TEAM_TL' }), false);
+  assert.equal(canViewClientSuggestions(null), false);
 });
 
 test('staff passwords are hashed and legacy plain text still verifies', () => {

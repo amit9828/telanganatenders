@@ -6,6 +6,7 @@ import {
   Activity, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Clock, Globe, Loader2, Target, Users, Wallet,
 } from 'lucide-react';
 import { staffHeaders } from '@/components/workflow/api';
+import ClientSuggestionHistoryDialog from '@/components/reports/ClientSuggestionHistoryDialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
@@ -84,6 +85,7 @@ export default function MasterReports({
   const [report, setReport] = useState(null);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState(null);
+  const [historyClient, setHistoryClient] = useState(null);
   const latestMonth = currentMonthIndex();
   const monthly = range === 'monthly';
 
@@ -321,7 +323,16 @@ export default function MasterReports({
                   {funnel.map((row) => (
                     <tr key={row.id}>
                       <td><p className="font-bold text-[#0A2647]">{row.name}</p><p className="text-[9px] text-slate-400">{row.id}</p></td>
-                      <td className="font-bold text-slate-700">{row.suggested}</td>
+                      <td>
+                        <button
+                          type="button"
+                          title="View suggestion history & download PDF"
+                          onClick={() => setHistoryClient({ email: row.id, name: row.name })}
+                          className="rounded-full bg-blue-50 px-2.5 py-0.5 font-bold text-blue-700 underline decoration-dotted underline-offset-2 ring-1 ring-blue-200 hover:bg-blue-100"
+                        >
+                          {row.suggested}
+                        </button>
+                      </td>
                       <td className="font-bold text-slate-700">{row.accepted}</td>
                       <td className="font-bold text-slate-700">{row.submitted}</td>
                       <td className="font-black text-emerald-600">{row.won}</td>
@@ -342,6 +353,13 @@ export default function MasterReports({
           </CardContent>
         </Card>
       </div>
+
+      <ClientSuggestionHistoryDialog
+        open={Boolean(historyClient)}
+        onOpenChange={(open) => { if (!open) setHistoryClient(null); }}
+        clientEmail={historyClient?.email || ''}
+        clientName={historyClient?.name || ''}
+      />
 
       <Dialog open={Boolean(selected)} onOpenChange={(open) => { if (!open) setSelected(null); }}>
         <DialogContent className="max-w-xl">
