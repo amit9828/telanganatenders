@@ -57,6 +57,10 @@ export default function BoSubmittedBoard({
   const [l2, setL2] = useState('');
   const [l3, setL3] = useState('');
   const [shot, setShot] = useState(null);
+  const [positionType, setPositionType] = useState('L2');
+  const [positionText, setPositionText] = useState('');
+  const [ourPrice, setOurPrice] = useState('');
+  const [remark, setRemark] = useState('');
 
   const draft = (id) => drafts[id] || { gem_status: 'SUBMITTED' };
   const setDraft = (id, patch) => setDrafts((prev) => ({ ...prev, [id]: { ...draft(id), ...patch } }));
@@ -101,12 +105,26 @@ export default function BoSubmittedBoard({
     setL2('');
     setL3('');
     setShot(null);
+    setPositionType('L2');
+    setPositionText('');
+    setOurPrice('');
+    setRemark('');
   };
 
   const commitOutcome = async () => {
     if (!outcome?.job) return;
     const { job, result } = outcome;
-    const checked = validateFinalResult({ result, l1, l2, l3, fileName: shot?.name });
+    const checked = validateFinalResult({
+      result,
+      l1,
+      l2,
+      l3,
+      fileName: shot?.name,
+      positionType: result === 'WON' ? 'L1' : positionType,
+      positionText,
+      ourPrice,
+      remark,
+    });
     if (!checked.ok) {
       toast.error(checked.error);
       return;
@@ -116,6 +134,10 @@ export default function BoSubmittedBoard({
     form.append('l1_quotation', String(checked.l1_quotation));
     if (checked.l2_quotation) form.append('l2_quotation', String(checked.l2_quotation));
     if (checked.l3_quotation) form.append('l3_quotation', String(checked.l3_quotation));
+    form.append('our_position_type', checked.our_position_type);
+    form.append('our_position', checked.our_position);
+    if (checked.our_price) form.append('our_price', String(checked.our_price));
+    if (checked.result_remark) form.append('result_remark', checked.result_remark);
     form.append('result_screenshot', shot);
     setBusyId(job._id);
     try {
@@ -229,13 +251,29 @@ export default function BoSubmittedBoard({
           <AlertDialogHeader>
             <AlertDialogTitle>Record {outcome?.result || 'result'}</AlertDialogTitle>
             <AlertDialogDescription>
-              Enter the result quotations for {outcome?.job?.bid_no || 'this bid'}. L1 and a screenshot are required.
+              {outcome?.result === 'WON'
+                ? `Our position is L1 for ${outcome?.job?.bid_no || 'this bid'}. L1 and a screenshot are required.`
+                : `Record where we finished for ${outcome?.job?.bid_no || 'this bid'}.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <div className="space-y-2">
-            <Input type="number" min="1" inputMode="decimal" placeholder="L1 quotation" value={l1} onChange={(e) => setL1(e.target.value)} />
-            <Input type="number" min="0" inputMode="decimal" placeholder="L2 quotation (optional)" value={l2} onChange={(e) => setL2(e.target.value)} />
-            <Input type="number" min="0" inputMode="decimal" placeholder="L3 quotation (optional)" value={l3} onChange={(e) => setL3(e.target.value)} />
+            {outcome?.result === 'LOST' && (
+              <select className="h-9 w-full rounded-md border px-2 text-sm" value={positionType} onChange={(e) => setPositionType(e.target.value)}>
+                <option value="L2">L2</option>
+                <option value="L3">L3</option>
+                <option value="OTHER">Other / Not in L1–L3</option>
+              </select>
+            )}
+            {outcome?.result === 'LOST' && positionType === 'OTHER' && (
+              <>
+                <Input placeholder="Our position / rank (L4, L5, Technically Disqualified)" value={positionText} onChange={(e) => setPositionText(e.target.value)} />
+                <Input type="number" min="0" inputMode="decimal" placeholder="Our quoted price (optional)" value={ourPrice} onChange={(e) => setOurPrice(e.target.value)} />
+              </>
+            )}
+            <Input type="number" min="1" inputMode="decimal" placeholder={outcome?.result === 'WON' ? 'L1 quotation (our price)' : 'L1 quotation'} value={l1} onChange={(e) => setL1(e.target.value)} />
+            <Input type="number" min="0" inputMode="decimal" placeholder={positionType === 'L2' && outcome?.result === 'LOST' ? 'L2 quotation (our position)' : 'L2 quotation (optional)'} value={l2} onChange={(e) => setL2(e.target.value)} />
+            <Input type="number" min="0" inputMode="decimal" placeholder={positionType === 'L3' && outcome?.result === 'LOST' ? 'L3 quotation (our position)' : 'L3 quotation (optional)'} value={l3} onChange={(e) => setL3(e.target.value)} />
+            <textarea rows={2} className="w-full rounded-md border px-2 py-1 text-sm" placeholder={positionType === 'OTHER' && outcome?.result === 'LOST' ? 'Result remark (required)' : 'Remark (optional)'} value={remark} onChange={(e) => setRemark(e.target.value)} />
             <input
               type="file"
               accept=".png,.jpg,.jpeg,.webp,.pdf,image/png,image/jpeg,image/webp,application/pdf"

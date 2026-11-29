@@ -27,7 +27,7 @@ import {
 } from '../lib/bo-team.js';
 import { suggestionBlock, isTenderOutdated, closingCountdown } from '../lib/suggestion-policy.js';
 import { buildSuggestionReport, mergeSuggestionSources } from '../lib/suggestion-report.js';
-import { canViewClientSuggestions, groupJobsByClient, jobMatchesBoardSearch, sortJobsByNearestClosingDate, summarizeBoPipeline, validateFinalResult } from '../lib/bo-team.js';
+import { canViewClientSuggestions, extractBidTimelineDates, groupJobsByClient, jobMatchesBoardSearch, sortJobsByNearestClosingDate, summarizeBoPipeline, validateFinalResult } from '../lib/bo-team.js';
 import { canViewPrepFiles, prepLockLabel, viewerFromDesk } from '../lib/prep-access.js';
 import { canEnterDesk, deskOf } from '../lib/desk-of.js';
 import { impersonationAllows } from '../lib/desk-cookie.js';
@@ -460,13 +460,42 @@ test('validateFinalResult requires L1 and a screenshot for Won and Lost', () => 
   const won = validateFinalResult({ result: 'WON', l1: '1,250', l2: '', l3: '', fileName: 'proof.png' });
   assert.equal(won.ok, true);
   assert.equal(won.l1_quotation, 1250);
+  assert.equal(won.our_position, 'L1');
   assert.equal(won.l2_quotation, null);
-  const lost = validateFinalResult({ result: 'lost', l1: 90, l2: 80, l3: 70, fileName: 'board.PDF' });
+  const lost = validateFinalResult({ result: 'lost', positionType: 'L2', l1: 90, l2: 80, l3: 70, fileName: 'board.PDF' });
   assert.equal(lost.ok, true);
-  assert.deepEqual([lost.l1_quotation, lost.l2_quotation, lost.l3_quotation], [90, 80, 70]);
+  assert.equal(lost.our_position, 'L2');
+  assert.equal(lost.our_price, 80);
+  const other = validateFinalResult({
+    result: 'LOST', positionType: 'OTHER', positionText: 'L4', l1: 100, ourPrice: 70, remark: 'Technically behind', fileName: 'shot.webp',
+  });
+  assert.equal(other.ok, true);
+  assert.equal(other.our_position, 'L4');
+  assert.equal(validateFinalResult({ result: 'LOST', positionType: 'OTHER', positionText: 'L5', l1: 10, fileName: 'shot.png' }).ok, false);
   assert.equal(validateFinalResult({ result: 'WON', l1: '', fileName: 'proof.jpg' }).ok, false);
   assert.equal(validateFinalResult({ result: 'LOST', l1: 10, fileName: 'notes.txt' }).ok, false);
   assert.equal(validateFinalResult({ result: 'CANCELLED', l1: 10, fileName: 'proof.png' }).ok, false);
+});
+
+test('extractBidTimelineDates prefers saved stamps and falls back to logs', () => {
+  const dates = extractBidTimelineDates({
+    submitted_at: '2026-01-02T00:00:00.000Z',
+    bo_tracking_log: [
+      { gem_status: 'TECHNICAL_EVALUATION', at: '2026-01-03T00:00:00.000Z' },
+      { gem_status: 'FINANCIAL_EVALUATION', at: '2026-01-04T00:00:00.000Z' },
+    ],
+    bo_result: { at: '2026-01-05T00:00:00.000Z' },
+  });
+  assert.equal(dates.bid_submitted_at, '2026-01-02T00:00:00.000Z');
+  assert.equal(dates.technical_eval_at, '2026-01-03T00:00:00.000Z');
+  assert.equal(dates.financial_eval_at, '2026-01-04T00:00:00.000Z');
+  assert.equal(dates.result_at, '2026-01-05T00:00:00.000Z');
+  const older = extractBidTimelineDates({
+    history: [{ action: 'confirm_receipt', at: '2026-02-01T00:00:00.000Z' }],
+    archived_at: '2026-02-04T00:00:00.000Z',
+  });
+  assert.equal(older.bid_submitted_at, '2026-02-01T00:00:00.000Z');
+  assert.equal(older.result_at, '2026-02-04T00:00:00.000Z');
 });
 
 test('sortJobsByNearestClosingDate puts the soonest IST close first and blanks last', () => {
