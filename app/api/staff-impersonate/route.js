@@ -53,7 +53,7 @@ export async function POST(request) {
 
     const path = deskPathForDesignation(target.designation || target.role);
     const res = NextResponse.json({ ok: true, path, ident: target.email || target.emp_id });
-    const desk = path === '/tl' ? 'tl' : path === '/employee' ? 'employee' : '';
+    const desk = path === '/tl' ? 'tl' : path === '/employee' ? 'employee' : path === '/bo' ? 'bo' : '';
     if (desk && kind !== 'MD' && callerEmp?.emp_id) {
       const value = await signImpersonation({
         by: callerEmp.emp_id,

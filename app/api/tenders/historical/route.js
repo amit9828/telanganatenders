@@ -292,13 +292,23 @@ export async function DELETE(request) {
   try {
     const auth = await requireStaff(request);
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+    const { resolveActorRole } = await import('@/lib/staff-auth');
+    const { buildDeleteAudit } = await import('@/lib/bo-team');
+    const actor = await resolveActorRole(request);
+    if (actor.role !== 'MD') return NextResponse.json({ error: 'Only MD can delete.' }, { status: 403 });
 
     const id = (new URL(request.url).searchParams.get('id') || '').trim();
     if (!ObjectId.isValid(id)) return NextResponse.json({ error: 'A valid id is required.' }, { status: 400 });
 
     const db = await getDb();
+    const reason = (new URL(request.url).searchParams.get('reason') || '').trim() || null;
     const { deletedCount } = await db.collection(HISTORICAL_COLLECTION).deleteOne({ _id: new ObjectId(id) });
     if (deletedCount === 0) return NextResponse.json({ error: 'Record not found.' }, { status: 404 });
+    await db.collection('delete_audit_log').insertOne({
+      ...buildDeleteAudit(actor, reason),
+      collection: HISTORICAL_COLLECTION,
+      target: id,
+    }).catch(() => {});
 
     return NextResponse.json({ success: true });
   } catch (error) {
