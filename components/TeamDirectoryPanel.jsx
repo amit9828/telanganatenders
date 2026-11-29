@@ -12,21 +12,23 @@ import { Key, LogIn, Pencil, Trash2, UserPlus } from 'lucide-react';
 import { DESIGNATION_LABELS, DESIGNATIONS, deskPathForStaff, loginAsLabel, resolveStaffDesignation } from '@/lib/designations';
 import { workflowFetch } from '@/components/workflow/api';
 import { openStaffBypass } from '@/lib/tab-handoff';
+import { askDeleteReason, withDeleteReason } from '@/lib/delete-reason';
 
 function isListedStaff(member) {
   if (!member || member.deleted === true || member.active === false) return false;
   return String(member.status || '').trim().toLowerCase() !== 'revoked';
 }
 
-function StaffCard({ off, canManage, canDelete, canBypass, impersonate, onRefresh, tls }) {
+function StaffCard({ off, canManage, canDelete, canBypass, impersonate, onRefresh, tls, boTls }) {
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({
     name: off.name || '',
     email: off.email || '',
     password: '',
-    designation: off.designation || '',
+    designation: resolveStaffDesignation(off),
     team_id: off.team_id || '',
   });
+  const leads = form.designation === DESIGNATIONS.BO_MEMBER ? boTls : tls;
 
   const save = async () => {
     try {
@@ -51,9 +53,10 @@ function StaffCard({ off, canManage, canDelete, canBypass, impersonate, onRefres
   };
 
   const remove = async () => {
-    if (!confirm(`Revoke login for ${off.name} (${off.emp_id})? They will not be able to sign in.`)) return;
+    const reason = askDeleteReason(`Revoke login for ${off.name} (${off.emp_id})? They will not be able to sign in.`);
+    if (reason === null) return;
     try {
-      await workflowFetch(`/api/employees?id=${encodeURIComponent(off._id || off.emp_id)}`, { method: 'DELETE' });
+      await workflowFetch(withDeleteReason(`/api/employees?id=${encodeURIComponent(off._id || off.emp_id)}`, reason), { method: 'DELETE' });
       toast.success('Login revoked. They can no longer sign in.');
       onRefresh?.();
     } catch (err) {
@@ -80,11 +83,13 @@ function StaffCard({ off, canManage, canDelete, canBypass, impersonate, onRefres
           <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="h-8 text-xs" />
           <Input value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="h-8 text-xs" />
           <Input type="password" placeholder="New password (optional)" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} className="h-8 text-xs" autoComplete="new-password" />
-          {form.designation === 'DOC_TEAM_MEMBER' && (
+          {(form.designation === DESIGNATIONS.DOC_TEAM_MEMBER || form.designation === DESIGNATIONS.BO_MEMBER) && (
             <Select value={form.team_id} onValueChange={(v) => setForm({ ...form, team_id: v })}>
-              <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Team Lead" /></SelectTrigger>
+              <SelectTrigger className="h-8 text-xs">
+                <SelectValue placeholder={form.designation === DESIGNATIONS.BO_MEMBER ? 'BO Team Lead' : 'Team Lead'} />
+              </SelectTrigger>
               <SelectContent>
-                {tls.map((t) => <SelectItem key={t.emp_id} value={t.emp_id}>{t.name}</SelectItem>)}
+                {leads.map((t) => <SelectItem key={t.emp_id} value={t.emp_id}>{t.name} ({t.emp_id})</SelectItem>)}
               </SelectContent>
             </Select>
           )}
@@ -118,11 +123,13 @@ export default function TeamDirectoryPanel({ actorDesk, team = [], onRefresh, im
   const [form, setForm] = useState({ name: '', email: '', password: '', designation: actorDesk === 'md' ? 'GM' : 'DOC_TEAM_TL', team_id: '' });
   const listed = team.filter(isListedStaff);
   const tls = listed.filter((t) => resolveStaffDesignation(t) === DESIGNATIONS.DOC_TEAM_TL);
+  const boTls = listed.filter((t) => resolveStaffDesignation(t) === DESIGNATIONS.BO_TL);
   const gms = listed.filter((t) => resolveStaffDesignation(t) === DESIGNATIONS.GM);
   const members = listed.filter((t) => resolveStaffDesignation(t) === DESIGNATIONS.DOC_TEAM_MEMBER);
+  const boMembers = listed.filter((t) => resolveStaffDesignation(t) === DESIGNATIONS.BO_MEMBER);
   const allowed = useMemo(() => {
-    if (actorDesk === 'md') return ['GM', 'DOC_TEAM_TL', 'DOC_TEAM_MEMBER'];
-    if (actorDesk === 'gm') return ['DOC_TEAM_TL', 'DOC_TEAM_MEMBER'];
+    if (actorDesk === 'md') return ['GM', 'DOC_TEAM_TL', 'DOC_TEAM_MEMBER', 'BO_TL', 'BO_MEMBER'];
+    if (actorDesk === 'gm') return ['DOC_TEAM_TL', 'DOC_TEAM_MEMBER', 'BO_TL', 'BO_MEMBER'];
     return [];
   }, [actorDesk]);
   const canManage = actorDesk === 'md' || actorDesk === 'gm';
@@ -131,6 +138,12 @@ export default function TeamDirectoryPanel({ actorDesk, team = [], onRefresh, im
   const create = async (e) => {
     e.preventDefault();
     if (!allowed.length) return toast.error('You cannot create staff logins.');
+    if (form.designation === DESIGNATIONS.BO_MEMBER && !form.team_id) {
+      return toast.error(boTls.length ? 'Pick a BO Team Lead for this member.' : 'Create a BO Team Lead first.');
+    }
+    if (form.designation === DESIGNATIONS.DOC_TEAM_MEMBER && !form.team_id) {
+      return toast.error(tls.length ? 'Pick a Team Lead for this member.' : 'Create a Doc Team TL first.');
+    }
     try {
       await workflowFetch('/api/employees', {
         method: 'POST',
@@ -149,7 +162,13 @@ export default function TeamDirectoryPanel({ actorDesk, team = [], onRefresh, im
     const role = resolveStaffDesignation(member);
     if (actorDesk === 'md') return true;
     if (actorDesk === 'gm') {
-      return role === DESIGNATIONS.DOC_TEAM_TL || role === DESIGNATIONS.DOC_TEAM_MEMBER;
+      return role === DESIGNATIONS.DOC_TEAM_TL
+        || role === DESIGNATIONS.DOC_TEAM_MEMBER
+        || role === DESIGNATIONS.BO_TL
+        || role === DESIGNATIONS.BO_MEMBER;
+    }
+    if (actorDesk === 'bo') {
+      return role === DESIGNATIONS.BO_MEMBER;
     }
     if (actorDesk === 'tl') {
       // GET /api/employees already returns only this TL's roster.
@@ -166,6 +185,7 @@ export default function TeamDirectoryPanel({ actorDesk, team = [], onRefresh, im
     impersonate,
     onRefresh,
     tls,
+    boTls,
   });
 
   return (
@@ -174,7 +194,7 @@ export default function TeamDirectoryPanel({ actorDesk, team = [], onRefresh, im
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-lg"><Key className="w-4 h-4" /> Create login</CardTitle>
-            <CardDescription>Designation drives desk routing. Members must belong to one TL.</CardDescription>
+            <CardDescription>Designation drives desk routing. Members must belong to their team lead.</CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={create} className="space-y-3">
@@ -184,20 +204,22 @@ export default function TeamDirectoryPanel({ actorDesk, team = [], onRefresh, im
               </div>
               <div>
                 <Label>Designation</Label>
-                <Select value={form.designation} onValueChange={(v) => setForm({ ...form, designation: v })}>
+                <Select value={form.designation} onValueChange={(v) => setForm({ ...form, designation: v, team_id: '' })}>
                   <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     {allowed.map((d) => <SelectItem key={d} value={d}>{DESIGNATION_LABELS[d] || d}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </div>
-              {form.designation === 'DOC_TEAM_MEMBER' && (
+              {(form.designation === 'DOC_TEAM_MEMBER' || form.designation === 'BO_MEMBER') && (
                 <div>
-                  <Label>Team Lead</Label>
+                  <Label>{form.designation === 'BO_MEMBER' ? 'BO Team Lead' : 'Team Lead'}</Label>
                   <Select value={form.team_id} onValueChange={(v) => setForm({ ...form, team_id: v })}>
-                    <SelectTrigger className="mt-1"><SelectValue placeholder="Select TL" /></SelectTrigger>
+                    <SelectTrigger className="mt-1"><SelectValue placeholder="Select lead" /></SelectTrigger>
                     <SelectContent>
-                      {tls.map((t) => <SelectItem key={t.emp_id} value={t.emp_id}>{t.name} ({t.emp_id})</SelectItem>)}
+                      {(form.designation === 'BO_MEMBER' ? boTls : tls).map((t) => (
+                        <SelectItem key={t.emp_id} value={t.emp_id}>{t.name} ({t.emp_id})</SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 </div>
@@ -235,6 +257,25 @@ export default function TeamDirectoryPanel({ actorDesk, team = [], onRefresh, im
               ))}
             </div>
           ))}
+          {boTls.map((tl) => (
+            <div key={tl.emp_id} className="space-y-2">
+              <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">BO Team · {tl.name}</p>
+              <StaffCard {...cardProps(tl)} />
+              {boMembers.filter((m) => m.team_id === tl.emp_id).map((off) => (
+                <div key={off._id || off.emp_id} className="pl-3 border-l-2 border-slate-200">
+                  <StaffCard {...cardProps(off)} />
+                </div>
+              ))}
+            </div>
+          ))}
+          {boMembers.filter((m) => !boTls.some((tl) => tl.emp_id === m.team_id)).length > 0 && (
+            <div className="space-y-2">
+              <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Unassigned BO members</p>
+              {boMembers.filter((m) => !boTls.some((tl) => tl.emp_id === m.team_id)).map((off) => (
+                <StaffCard key={off._id || off.emp_id} {...cardProps(off)} />
+              ))}
+            </div>
+          )}
           {members.filter((m) => !tls.some((tl) => tl.emp_id === m.team_id)).length > 0 && (
             <div className="space-y-2">
               <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Unassigned members</p>
@@ -250,7 +291,7 @@ export default function TeamDirectoryPanel({ actorDesk, team = [], onRefresh, im
   );
 }
 
-export function openStaffDesk(member) {
+export async function openStaffDesk(member) {
   if (typeof window === 'undefined') return;
   const email = String(member?.email || '').trim();
   const empId = String(member?.emp_id || '').trim();
@@ -259,7 +300,18 @@ export function openStaffDesk(member) {
     return;
   }
 
-  const path = deskPathForStaff(member);
-  toast.success('Opening live dashboard…');
-  openStaffBypass(path, email || empId);
+  // Open the tab inside the click so popup blockers allow it; navigate once the server agrees.
+  const win = window.open('about:blank', '_blank');
+  try {
+    const granted = await workflowFetch('/api/staff-impersonate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ident: email || empId }),
+    });
+    toast.success('Opening live dashboard…');
+    openStaffBypass(granted.path || deskPathForStaff(member), granted.ident || email || empId, win);
+  } catch (err) {
+    if (win && !win.closed) win.close();
+    toast.error(err.message || 'Could not open this desk.');
+  }
 }

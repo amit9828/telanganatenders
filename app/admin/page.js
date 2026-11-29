@@ -6,16 +6,15 @@ import { useServerDeskRole } from '@/components/DeskAuth';
 import { clearDeskBypass } from '@/lib/tab-handoff';
 import { BrandMark, invalidateSettingsCache } from '@/components/BrandLogo';
 import GeminiWorkspace from '@/components/GeminiWorkspace';
-import StationeryUploader from '@/components/StationeryUploader';
 import CopilotTrainDropzone from '@/components/CopilotTrainDropzone';
 import BidReportDesk from '@/components/BidReportDesk';
 import WhatsAppVerifiedBadge from '@/components/WhatsAppVerifiedBadge';
 import DashboardNav from '@/components/DashboardNav';
 import PricingMasterPanel from '@/components/PricingMasterPanel';
+import AchievementsSetup from '@/components/AchievementsSetup';
 import ThirdPartyLeadsPanel from '@/components/ThirdPartyLeadsPanel';
 import InternalTrackingBoard from '@/components/workflow/InternalTrackingBoard';
-import SubmittedTrackingBoard from '@/components/workflow/SubmittedTrackingBoard';
-import WinningBidsBoard from '@/components/workflow/WinningBidsBoard';
+import BoAuditPanel from '@/components/workflow/BoAuditPanel';
 import CreatePublishTaskForm from '@/components/workflow/CreatePublishTaskForm';
 import SuggestClientControls from '@/components/workflow/SuggestClientControls';
 import ArchiveBoard from '@/components/workflow/ArchiveBoard';
@@ -25,22 +24,21 @@ import TeamDirectoryPanel, { openStaffDesk } from '@/components/TeamDirectoryPan
 import { deskPathForStaff, DESIGNATIONS, staffRoleOf } from '@/lib/designations';
 import { openStaffBypass, openClientBypass } from '@/lib/tab-handoff';
 import { formatINR } from '@/lib/format';
+import { canParticipate } from '@/lib/billing-access';
 import { BID_NUMBER_FORMAT_MESSAGE, DUPLICATE_BID_MESSAGE, bidNumberError } from '@/lib/bid-number';
 import { liveTendersOnly } from '@/lib/tender-sort';
-import { currentHandler, jobDeadline } from '@/lib/tender-deadline';
 import { workflowFetch, fetchWorkflowQueue, openWorkflowFile } from '@/components/workflow/api';
+import TenderPager, { pageSlice } from '@/components/workflow/TenderPager';
 import {
   applyJobToBoard,
   belongsOnInternal,
-  belongsOnSubmitted,
   belongsOnSuggestions,
-  belongsOnWinning,
   dropJob,
   INTERNAL_BOARD_STATUSES,
   setListIfChanged,
-  upsertJob,
 } from '@/lib/job-board-state';
 import MasterReports from '@/components/reports/MasterReports';
+import TeamActivityPanel from '@/components/reports/TeamActivityPanel';
 import { useStaffPresence } from '@/components/reports/useStaffPresence';
 import { TS_AP_DISTRICTS } from '@/lib/regions';
 import {
@@ -57,6 +55,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from 'sonner';
+import { askDeleteReason, withDeleteReason } from '@/lib/delete-reason';
 import {
   ShieldCheck, LogOut, Upload, FileText, Users, IndianRupee, Trash2, Plus, PlusCircle,
   Image as ImageIcon, Lock, MessageSquare, Send, TrendingDown, Clock, UserCheck, 
@@ -64,7 +63,7 @@ import {
   Activity, BarChart3, EyeOff, UserCog, MapPin, LogIn, UploadCloud, 
   PhoneCall, Database, Wallet, ArrowDownRight, ArrowUpRight, FileUp, Pencil, 
   FolderPlus, RefreshCw, Trophy, X, XCircle, MonitorPlay, Search, AlertTriangle, Building2, PenTool, Usercog, Globe,
-  ChevronLeft, ChevronRight, Bot, BellRing, Archive
+  Bot, BellRing, Archive
 } from 'lucide-react';
 
 // 🚀 Single source of truth (lib/regions.js) — was hand-duplicated here and had
@@ -93,7 +92,7 @@ function AdminDashboardSkeleton() {
   return (
     <div className="min-h-screen bg-slate-50 pb-20">
       <header className="navy-gradient text-white border-b border-white/10 sticky top-0 z-40 shadow-lg">
-        <div className="container mx-auto px-3 sm:px-4 py-3 flex items-center justify-between gap-2">
+        <div className="w-full max-w-full px-4 py-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-3">
             <Skeleton className="w-9 h-9 rounded-xl bg-white/10" />
             <div className="space-y-1.5">
@@ -104,7 +103,7 @@ function AdminDashboardSkeleton() {
           <Skeleton className="h-8 w-24 rounded-md bg-white/10 hidden sm:block" />
         </div>
       </header>
-      <main className="container mx-auto px-3 sm:px-4 py-4 sm:py-6 space-y-4 sm:space-y-6">
+      <main className="w-full max-w-full px-4 py-4 sm:py-6 space-y-4 sm:space-y-6">
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
           {Array.from({ length: 4 }).map((_, i) => (
             <Card key={i} className="border-0 ring-1 ring-slate-200/80 bg-white">
@@ -128,9 +127,45 @@ function AdminDashboardSkeleton() {
   );
 }
 
+function crmDate(value) {
+  if (!value) return '--';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '--';
+  const parts = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).formatToParts(d);
+  const pick = (type) => parts.find((p) => p.type === type)?.value || '';
+  return `${pick('day')}-${pick('month')}-${pick('year')}`;
+}
+
+/** Plan, bid balance, and validity for a CRM card, from the billing fields on the user. */
+function crmSubscription(client, now = new Date()) {
+  const unlimited = client?.subscription?.planType === 'UNLIMITED';
+  const payg = !unlimited && (client?.subscription?.planType === 'CUSTOM_BIDS' || Number(client?.bid_purchased) > 0 || Number(client?.bid_balance) > 0);
+  const until = unlimited ? client?.subscription?.expires_at : payg ? client?.bid_expiry : null;
+  const untilDate = until ? new Date(until) : null;
+  const expired = Boolean(untilDate && !Number.isNaN(untilDate.getTime()) && untilDate <= now)
+    || (unlimited && client?.subscription?.status !== 'active');
+  const remaining = expired ? 0 : Math.max(0, Number(client?.bid_balance) || 0);
+  const bought = Math.max(0, Number(client?.bid_purchased) || 0);
+  return {
+    plan: unlimited ? 'Unlimited' : payg ? 'Pay-as-you-go' : 'No plan',
+    bids: unlimited ? 'Bids: Unlimited' : payg ? `Bids Remaining: ${remaining}${bought > 0 ? ` / ${bought}` : ''}` : 'Bids: --',
+    validTill: until ? `Valid till: ${crmDate(until)}` : 'Valid till: --',
+    expired: (unlimited || payg) && expired,
+    active: (unlimited || payg) && !expired,
+  };
+}
+
+/** Paid means a live plan per canParticipate; a lapsed plan counts as Unpaid even when billing_paid is set. */
+function splitClientsByPlan(clients, now = new Date()) {
+  const paid = [];
+  const unpaid = [];
+  for (const client of clients || []) (canParticipate(client, now) ? paid : unpaid).push(client);
+  return { paid, unpaid };
+}
+
 const ADMIN_TABS = [
   'reports', 'finance', 'clients', 'copilot-desk', 'bid-report',
-  'team-activity', 'internal', 'submitted', 'archive', 'publisher', 'team', 'alerts',
+  'team-activity', 'internal', 'archive', 'bo-audit', 'publisher', 'team', 'alerts',
   'client-queries', 'chat', 'tickets', 'pricing', 'leads', 'settings', 'operations', 'live-scraped',
 ];
 
@@ -182,9 +217,7 @@ export default function AdminPage() {
   const [pdfName, setPdfName] = useState('');
   const [isEditingTender, setIsEditingTender] = useState(null);
   const [tenderSearch, setTenderSearch] = useState('');
-  // 🚀 Pagination for the Published Tenders list (20 per page)
   const [tenderPage, setTenderPage] = useState(1);
-  const tendersPerPage = 10;
   const tendersListRef = useRef(null);
 
   // === దీని కింద పేస్ట్ చెయ్ (పాత కోడ్) ===
@@ -198,8 +231,6 @@ export default function AdminPage() {
   const [bulkFileCount, setBulkFileCount] = useState(0);
   const [wfSuggestions, setWfSuggestions] = useState([]);
   const [wfInternal, setWfInternal] = useState([]);
-  const [wfSubmitted, setWfSubmitted] = useState([]);
-  const [wfWinning, setWfWinning] = useState([]);
   const [wfArchive, setWfArchive] = useState([]);
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
@@ -208,23 +239,12 @@ export default function AdminPage() {
     if (!job) return;
     setWfSuggestions((prev) => applyJobToBoard(prev, job, belongsOnSuggestions));
     setWfInternal((prev) => applyJobToBoard(prev, job, belongsOnInternal));
-    setWfSubmitted((prev) => applyJobToBoard(prev, job, belongsOnSubmitted));
-    setWfWinning((prev) => applyJobToBoard(prev, job, belongsOnWinning));
   }, []);
   const removeJob = useCallback((id) => {
     setWfSuggestions((prev) => dropJob(prev, id));
     setWfInternal((prev) => dropJob(prev, id));
-    setWfSubmitted((prev) => dropJob(prev, id));
-    setWfWinning((prev) => dropJob(prev, id));
     setWfArchive((prev) => dropJob(prev, id));
   }, []);
-  const archiveJob = useCallback((job) => {
-    if (!job) return;
-    removeJob(job._id);
-    setWfArchive((prev) => upsertJob(prev, { ...job, archive_reason: job.archive_reason || 'Lost' }));
-  }, [removeJob]);
-
-  const [stationeryClient, setStationeryClient] = useState(null);
 
   // 🚀 Today's Live Scraped Tenders (text-only GeM hunter feed)
   const [liveScrapedTenders, setLiveScrapedTenders] = useState([]);
@@ -298,7 +318,6 @@ export default function AdminPage() {
     else if (tab === 'clients') want.add('clients');
     else if (tab === 'internal') ['employees', 'wfInternal'].forEach((k) => want.add(k));
     else if (tab === 'team-activity') ['wfInternal', 'wfMirror'].forEach((k) => want.add(k));
-    else if (tab === 'submitted') ['employees', 'wfSubmitted', 'wfWinning'].forEach((k) => want.add(k));
     else if (tab === 'archive') want.add('wfArchive');
     else if (tab === 'publisher') want.add('tenders');
     else if (tab === 'team') want.add('employees');
@@ -312,7 +331,7 @@ export default function AdminPage() {
       if (want.has('tenders')) tasks.tenders = safeFetch(`/api/tenders?t=${stamp}`);
       if (want.has('stats')) tasks.stats = safeFetch(`/api/admin/stats?t=${stamp}`);
       if (want.has('tickets')) tasks.tickets = safeFetch(`/api/tickets?role=admin&t=${stamp}`);
-      if (want.has('clients')) tasks.clients = safeFetch(`/api/users/approved?t=${stamp}`);
+      if (want.has('clients')) tasks.clients = safeFetch(`/api/users/approved?crm=1&t=${stamp}`);
       if (want.has('dispatches')) tasks.dispatches = safeFetch(`/api/dispatches?t=${stamp}`);
       if (want.has('employees')) tasks.employees = safeFetch(`/api/employees?t=${stamp}`);
       if (want.has('ledger')) tasks.ledger = safeFetch(`/api/finance/ledger?t=${stamp}`);
@@ -323,8 +342,6 @@ export default function AdminPage() {
         tasks.wfInternal = fetchWorkflowQueue('internal', { sort }).then((data) => ({ ok: true, data })).catch(() => ({ ok: false }));
       }
       if (want.has('wfMirror')) tasks.wfMirror = fetchWorkflowQueue('suggestion-mirror').then((data) => ({ ok: true, data })).catch(() => ({ ok: false }));
-      if (want.has('wfSubmitted')) tasks.wfSubmitted = fetchWorkflowQueue('submitted').then((data) => ({ ok: true, data })).catch(() => ({ ok: false }));
-      if (want.has('wfWinning')) tasks.wfWinning = fetchWorkflowQueue('winning').then((data) => ({ ok: true, data })).catch(() => ({ ok: false }));
       if (want.has('wfArchive')) tasks.wfArchive = workflowFetch(`/api/workflow/archive?t=${stamp}`).then((data) => ({ ok: true, data })).catch(() => ({ ok: false }));
 
       const keys = Object.keys(tasks);
@@ -352,8 +369,6 @@ export default function AdminPage() {
       }
       if (got.wfInternal?.ok) setListIfChanged(setWfInternal, (got.wfInternal.data.jobs || []).filter(belongsOnInternal));
       if (got.wfMirror?.ok) setListIfChanged(setWfSuggestions, got.wfMirror.data.jobs || []);
-      if (got.wfSubmitted?.ok) setListIfChanged(setWfSubmitted, got.wfSubmitted.data.jobs || []);
-      if (got.wfWinning?.ok) setListIfChanged(setWfWinning, (got.wfWinning.data.jobs || []).filter(belongsOnWinning));
       if (got.wfArchive?.ok) setListIfChanged(setWfArchive, got.wfArchive.data.jobs || []);
 
       if (tab === 'reports') refreshLiveFeed(token, { silent: true });
@@ -541,8 +556,9 @@ export default function AdminPage() {
   };
 
   const remove = async (id) => {
-    if (!confirm('Delete this tender permanently?')) return;
-    await fetch(`/api/tenders/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+    const reason = askDeleteReason('Delete this tender permanently?');
+    if (reason === null) return;
+    await fetch(withDeleteReason(`/api/tenders/${id}`, reason), { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
     toast.success('Deleted'); refresh();
   };
 
@@ -572,9 +588,10 @@ export default function AdminPage() {
   };
 
   const deleteClientPermanently = async (email) => {
-    if (!confirm("🚨 WARNING: Are you sure you want to PERMANENTLY delete this client and ALL their associated data? This action CANNOT be undone.")) return;
+    const reason = askDeleteReason("🚨 WARNING: Are you sure you want to PERMANENTLY delete this client and ALL their associated data? This action CANNOT be undone.");
+    if (reason === null) return;
     try {
-      const res = await fetch(`/api/users?email=${encodeURIComponent(email)}`, { 
+      const res = await fetch(withDeleteReason(`/api/users?email=${encodeURIComponent(email)}`, reason), { 
          method: 'DELETE', 
          headers: { Authorization: `Bearer ${token}` } 
       });
@@ -651,8 +668,10 @@ export default function AdminPage() {
   };
 
   const resolveGuestQuery = async (id) => {
+      const reason = askDeleteReason('Mark this guest query resolved and remove it?');
+      if (reason === null) return;
       try {
-          await fetch(`/api/guest-queries?id=${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+          await fetch(withDeleteReason(`/api/guest-queries?id=${id}`, reason), { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
           toast.success("Guest query marked as resolved and removed!");
           refresh();
       } catch (e) { toast.error("Error updating query."); }
@@ -671,9 +690,10 @@ export default function AdminPage() {
   };
 
   const deleteTicket = async (ticket_id) => {
-    if(!confirm("Permanently delete this helpdesk conversation?")) return;
+    const reason = askDeleteReason("Permanently delete this helpdesk conversation?");
+    if (reason === null) return;
     try {
-       const res = await fetch(`/api/tickets?id=${ticket_id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+       const res = await fetch(withDeleteReason(`/api/tickets?id=${ticket_id}`, reason), { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
        if(res.ok) { toast.success("Ticket deleted"); refresh(); } else toast.error("Failed to delete");
     } catch(e) { toast.error("Network error"); }
   };
@@ -760,9 +780,10 @@ export default function AdminPage() {
   };
 
   const deleteDispatch = async (id) => {
-     if(!confirm("Permanently delete this task?")) return;
+     const reason = askDeleteReason("Permanently delete this task?");
+     if (reason === null) return;
      setDispatches(prev => prev.filter(d => d._id !== id));
-     await fetch(`/api/dispatches?id=${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+     await fetch(withDeleteReason(`/api/dispatches?id=${id}`, reason), { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
      toast.success("Deleted permanently.");
   };
   const handleCloseQuery = async (queryId, clientEmail) => {
@@ -840,9 +861,10 @@ export default function AdminPage() {
   };
 
   const handleDeleteLedger = async (id) => {
-      if(!confirm("Permanently delete this ledger entry?")) return;
+      const reason = askDeleteReason("Permanently delete this ledger entry?");
+      if (reason === null) return;
       setLedgerTxns(prev => prev.filter(t => t._id !== id)); 
-      await fetch(`/api/finance/ledger?id=${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+      await fetch(withDeleteReason(`/api/finance/ledger?id=${id}`, reason), { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
       toast.success("Entry Deleted"); refresh();
   };
 
@@ -895,9 +917,10 @@ export default function AdminPage() {
   };
 
   const handleCancelPayment = async (reqId) => {
-      if(!confirm("Are you sure you want to cancel this payment link?")) return;
+      const reason = askDeleteReason("Are you sure you want to cancel this payment link?");
+      if (reason === null) return;
       try {
-          const res = await fetch(`/api/payments/requests?id=${reqId}`, { 
+          const res = await fetch(withDeleteReason(`/api/payments/requests?id=${reqId}`, reason), { 
               method: 'DELETE', headers: { Authorization: `Bearer ${token}` } 
           });
           if(res.ok) {
@@ -927,9 +950,10 @@ export default function AdminPage() {
   };
 
   const handleRevokeEmployee = async (id) => {
-    if(!confirm("Are you sure you want to permanently delete this employee account?")) return;
+    const reason = askDeleteReason("Are you sure you want to permanently delete this employee account?");
+    if (reason === null) return;
     try {
-      const res = await fetch(`/api/employees?id=${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+      const res = await fetch(withDeleteReason(`/api/employees?id=${id}`, reason), { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
       if(res.ok) { toast.success("Employee removed successfully"); refresh(); } else toast.error("Failed to remove employee");
     } catch(err) { toast.error("Network error"); }
   };
@@ -949,15 +973,7 @@ export default function AdminPage() {
     : livePublished.filter((t) =>
         [t.bid_no, t.title, t.department].some((v) => String(v || '').toLowerCase().includes(tenderNeedle))
       );
-  // 🚀 Pagination: slice filteredTenders into pages of `tendersPerPage`
-  const totalTenderPages = Math.max(1, Math.ceil(filteredTenders.length / tendersPerPage));
-  const paginatedTenders = filteredTenders.slice((tenderPage - 1) * tendersPerPage, tenderPage * tendersPerPage);
-  const goToTenderPage = (page) => {
-    const safePage = Math.min(Math.max(1, page), totalTenderPages);
-    setTenderPage(safePage);
-    // Smoothly scroll the (internally scrollable) tenders list back to the top
-    tendersListRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-  };
+  const { slice: paginatedTenders, safePage: safeTenderPage, totalPages: totalTenderPages } = pageSlice(filteredTenders, tenderPage);
 
   // Grouped nav (Enterprise UI/UX Blueprint, section A) — replaces the old single-row
   // flat TabsList (10 tabs wrapping into 2-3 ragged rows) with a left rail on desktop
@@ -983,8 +999,8 @@ export default function AdminPage() {
     ] },
     { id: 'workflow', label: 'Tender Workflow', items: [
       { value: 'internal', label: 'Internal Board', icon: ClipboardList, color: 'blue' },
-      { value: 'submitted', label: 'Submitted Board', icon: FileText, color: 'emerald' },
       { value: 'archive', label: 'Archive', icon: Archive, color: 'slate' },
+      { value: 'bo-audit', label: 'BO Audit', icon: ClipboardList, color: 'amber' },
     ] },
     { id: 'publishing', label: 'Live Tenders', items: [
       { value: 'publisher', label: 'Live Tenders', icon: FileText, color: 'navy' },
@@ -1003,10 +1019,77 @@ export default function AdminPage() {
     ] },
   ];
 
+  const { paid: paidClients, unpaid: unpaidClients } = splitClientsByPlan(approvedClients);
+
+  const renderClientCard = (client) => {
+    const safeId = client?.email ? `CLI-${client.email.substring(0,4).toUpperCase()}X` : 'CLI-XXXX';
+    const stats = client.crm_stats || {};
+    const sub = crmSubscription(client);
+
+    return (
+    <div key={client._id} className="border border-slate-200 rounded-xl p-5 bg-white shadow-sm flex flex-col justify-between hover:shadow-md transition min-w-0 overflow-hidden">
+       <div>
+          <div className="flex justify-between items-start mb-2">
+             <div>
+                <h4 className="font-black text-[#0A2647] text-lg">{client.company_name || client.name || 'Unnamed Client'}</h4>
+                <p className="text-[10px] text-slate-500 font-mono tracking-widest">{client.client_id || safeId} • {client.email}</p>
+                {client.phone && (
+                  <div className="mt-1">
+                    <WhatsAppVerifiedBadge
+                      email={client.email}
+                      phone={client.phone}
+                      verified={client.whatsapp_verified === true}
+                      onChanged={(v) => setApprovedClients(prev => prev.map(c => c.email === client.email ? { ...c, whatsapp_verified: v } : c))}
+                    />
+                  </div>
+                )}
+             </div>
+             <Badge className={`border-0 h-fit ${client.billing_paid ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}`}>{client.billing_paid ? 'Paid' : 'Unpaid'}</Badge>
+          </div>
+          <div className={`mt-4 rounded-lg border p-3 text-xs ${sub.expired ? 'border-red-200 bg-red-50/60' : sub.active ? 'border-blue-200 bg-blue-50/60' : 'border-slate-200 bg-slate-50'}`}>
+             <div className="flex items-center justify-between mb-2">
+                <span className="text-[9px] uppercase font-bold text-slate-500">Subscription</span>
+                {sub.expired ? <Badge className="border-0 bg-red-100 text-red-700 h-5 text-[10px]">Expired</Badge> : null}
+             </div>
+             <div className="grid grid-cols-3 gap-2">
+                <div><span className="text-slate-400 block text-[9px] uppercase font-bold">Plan</span><span className="font-black text-[#0A2647]">{sub.plan}</span></div>
+                <div><span className="text-slate-400 block text-[9px] uppercase font-bold">Bids</span><span className="font-semibold text-slate-700">{sub.bids}</span></div>
+                <div><span className="text-slate-400 block text-[9px] uppercase font-bold">Validity</span><span className={`font-semibold ${sub.expired ? 'text-red-700' : 'text-slate-700'}`}>{sub.validTill}</span></div>
+             </div>
+          </div>
+          <div className="grid grid-cols-3 gap-2 my-4 text-xs bg-slate-50 p-3 rounded-lg border border-slate-100 shadow-inner">
+             <div><span className="text-slate-400 block text-[9px] uppercase font-bold">Approved Date</span><span className="font-semibold text-slate-700">{crmDate(stats.approved_at)}</span></div>
+             <div><span className="text-slate-400 block text-[9px] uppercase font-bold">Total Participated</span><span className="font-black text-[#0A2647] text-sm">{Number(stats.participated) || 0}</span></div>
+             <div><span className="text-slate-400 block text-[9px] uppercase font-bold">Total Bids Won</span><span className="font-black text-emerald-600 text-sm">{Number(stats.won) || 0}</span></div>
+             <div className="col-span-3 border-t border-slate-200 pt-2 mt-1 flex justify-between items-center"><span className="text-slate-500 uppercase font-bold text-[10px]">Total Revenue</span><span className="font-black text-emerald-700 text-lg">₹{(Number(stats.revenue) || 0).toLocaleString('en-IN')}</span></div>
+          </div>
+       </div>
+       
+       <div className="flex flex-wrap items-stretch gap-2 mt-4 pt-4 border-t border-slate-100">
+          {client.drive_folder_link || client.drive_link ? (
+             <Button size="sm" onClick={() => window.open(client.drive_folder_link || client.drive_link, '_blank')} variant="outline" className="flex-1 min-w-[8.5rem] whitespace-nowrap text-blue-600 border-blue-200 hover:bg-blue-50 h-9">
+                <Database className="w-4 h-4 mr-2" /> Open Drive
+             </Button>
+          ) : (
+             <Button size="sm" onClick={() => handleSyncDrive(client.email, client.company_name || client.name)} variant="outline" className="flex-1 min-w-[8.5rem] whitespace-nowrap text-amber-600 border-amber-200 hover:bg-amber-50 h-9">
+                <Database className="w-4 h-4 mr-2" /> Sync Drive Space
+             </Button>
+          )}
+          <Button size="sm" onClick={() => impersonateUser('client', client.email)} className="flex-1 min-w-[8.5rem] whitespace-nowrap bg-[#0A2647] hover:bg-[#144272] h-9 shadow-sm">
+             <LogIn className="w-4 h-4 mr-2" /> Login as Client
+          </Button>
+          <Button size="sm" onClick={() => deleteClientPermanently(client.email)} variant="outline" className="flex-none shrink-0 px-3 text-red-600 border-red-200 hover:bg-red-50 h-9 shadow-sm" title="Delete Permanently">
+             <Trash2 className="w-4 h-4" />
+          </Button>
+       </div>
+    </div>
+    );
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 pb-20">
       <header className="navy-gradient text-white border-b border-white/10 sticky top-0 z-40 shadow-lg">
-        <div className="container mx-auto px-3 sm:px-4 py-3 flex items-center justify-between gap-2">
+        <div className="w-full max-w-full px-4 py-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-3">
              <div>
                <h1 className="font-bold text-lg leading-tight tracking-wide">MD Command Center</h1>
@@ -1022,7 +1105,7 @@ export default function AdminPage() {
         </div>
       </header>
 
-      <main className="container mx-auto px-3 sm:px-4 py-4 sm:py-6 space-y-4 sm:space-y-6">
+      <main className="w-full max-w-full px-4 py-4 sm:py-6 space-y-4 sm:space-y-6">
         <div className="flex flex-col lg:flex-row gap-4 sm:gap-6 items-start">
         <DashboardNav groups={ADMIN_NAV_GROUPS} activeTab={activeTab} onChange={setActiveTab} title="MD Command Center" />
         <div className="flex-1 w-full min-w-0 space-y-4 sm:space-y-6">
@@ -1114,65 +1197,27 @@ export default function AdminPage() {
                  <CardTitle className="flex items-center gap-2 text-[#0A2647] text-lg"><Briefcase className="w-5 h-5 text-blue-600" /> Active Clients</CardTitle>
                  <CardDescription>Every client who completed a business profile, paid or not.</CardDescription>
               </CardHeader>
-              <CardContent className="pt-4 max-h-[600px] overflow-y-auto">
+              <CardContent className="pt-4 max-h-[80vh] overflow-y-auto">
                  {approvedClients.length === 0 ? (
                     <div className="text-center py-8 text-slate-400"><Users className="w-10 h-10 mx-auto mb-2 opacity-30" /><p className="text-sm font-semibold">No clients with a complete profile yet.</p></div>
                  ) : (
-                    <div className="grid xl:grid-cols-2 gap-4">
-                       {approvedClients.map(client => {
-                          const safeId = client?.email ? `CLI-${client.email.substring(0,4).toUpperCase()}X` : 'CLI-XXXX';
-                          const wonBidsCount = client.bids ? client.bids.filter(b => b.status === 'Won').length : (client.stats?.won || 0);
-                          const totalRevenue = client.payments ? client.payments.filter(p => p.status === 'SUCCESS').reduce((sum, p) => sum + (Number(p.amount) || 0), 0) : (client.stats?.total_paid || 0);
-
-                          return (
-                          <div key={client._id} className="border border-slate-200 rounded-xl p-5 bg-white shadow-sm flex flex-col justify-between hover:shadow-md transition">
-                             <div>
-                                <div className="flex justify-between items-start mb-2">
-                                   <div>
-                                      <h4 className="font-black text-[#0A2647] text-lg">{client.company_name || client.name || 'Unnamed Client'}</h4>
-                                      <p className="text-[10px] text-slate-500 font-mono tracking-widest">{client.client_id || safeId} • {client.email}</p>
-                                      {client.phone && (
-                                        <div className="mt-1">
-                                          <WhatsAppVerifiedBadge
-                                            email={client.email}
-                                            phone={client.phone}
-                                            verified={client.whatsapp_verified === true}
-                                            onChanged={(v) => setApprovedClients(prev => prev.map(c => c.email === client.email ? { ...c, whatsapp_verified: v } : c))}
-                                          />
-                                        </div>
-                                      )}
-                                   </div>
-                                   <Badge className={`border-0 h-fit ${client.billing_paid ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}`}>{client.billing_paid ? 'Paid' : 'Unpaid'}</Badge>
-                                </div>
-                                <div className="grid grid-cols-2 gap-2 my-4 text-xs bg-slate-50 p-3 rounded-lg border border-slate-100 shadow-inner">
-                                   <div><span className="text-slate-400 block text-[9px] uppercase font-bold">Approved Date</span><span className="font-semibold text-slate-700">{client.approved_at ? new Date(client.approved_at).toLocaleDateString() : '--'}</span></div>
-                                   <div><span className="text-slate-400 block text-[9px] uppercase font-bold">Total Bids Won</span><span className="font-black text-emerald-600 text-sm">{wonBidsCount}</span></div>
-                                   <div className="col-span-2 border-t border-slate-200 pt-2 mt-1 flex justify-between items-center"><span className="text-slate-500 uppercase font-bold text-[10px]">Total Revenue</span><span className="font-black text-emerald-700 text-lg">₹{totalRevenue.toLocaleString()}</span></div>
-                                </div>
-                             </div>
-                             
-                             <div className="flex flex-col sm:flex-row gap-2 mt-4 pt-4 border-t border-slate-100">
-                                {client.drive_folder_link || client.drive_link ? (
-                                   <Button size="sm" onClick={() => window.open(client.drive_folder_link || client.drive_link, '_blank')} variant="outline" className="flex-1 text-blue-600 border-blue-200 hover:bg-blue-50 h-9">
-                                      <Database className="w-4 h-4 mr-2" /> Open Drive
-                                   </Button>
-                                ) : (
-                                   <Button size="sm" onClick={() => handleSyncDrive(client.email, client.company_name || client.name)} variant="outline" className="flex-1 text-amber-600 border-amber-200 hover:bg-amber-50 h-9">
-                                      <Database className="w-4 h-4 mr-2" /> Sync Drive Space
-                                   </Button>
-                                )}
-                                <Button size="sm" onClick={() => setStationeryClient(client)} variant="outline" className="flex-1 text-indigo-700 border-indigo-200 hover:bg-indigo-50 h-9">
-                                   <PenTool className="w-4 h-4 mr-2" /> Upload Stationery
-                                </Button>
-                                <Button size="sm" onClick={() => impersonateUser('client', client.email)} className="flex-1 bg-[#0A2647] hover:bg-[#144272] h-9 shadow-sm">
-                                   <LogIn className="w-4 h-4 mr-2" /> Login as Client
-                                </Button>
-                                <Button size="sm" onClick={() => deleteClientPermanently(client.email)} variant="outline" className="flex-none px-3 text-red-600 border-red-200 hover:bg-red-50 h-9 shadow-sm" title="Delete Permanently">
-                                   <Trash2 className="w-4 h-4" />
-                                </Button>
-                             </div>
-                          </div>
-                       )})}
+                    <div className="space-y-6">
+                       <section>
+                          <h3 className="flex items-center gap-2 mb-3 font-black text-emerald-700 text-sm uppercase tracking-wide"><CheckCircle2 className="w-4 h-4" /> Paid Clients <Badge className="border-0 bg-emerald-100 text-emerald-800 h-5 text-[10px]">{paidClients.length}</Badge></h3>
+                          {paidClients.length === 0 ? (
+                             <p className="text-xs text-slate-400 font-semibold py-4 text-center border border-dashed rounded-lg">No clients with an active plan.</p>
+                          ) : (
+                             <div className="grid xl:grid-cols-2 2xl:grid-cols-3 gap-4">{paidClients.map(renderClientCard)}</div>
+                          )}
+                       </section>
+                       <section>
+                          <h3 className="flex items-center gap-2 mb-3 font-black text-slate-600 text-sm uppercase tracking-wide"><AlertTriangle className="w-4 h-4 text-amber-500" /> Unpaid Clients <Badge className="border-0 bg-slate-100 text-slate-600 h-5 text-[10px]">{unpaidClients.length}</Badge></h3>
+                          {unpaidClients.length === 0 ? (
+                             <p className="text-xs text-slate-400 font-semibold py-4 text-center border border-dashed rounded-lg">Every client has an active plan.</p>
+                          ) : (
+                             <div className="grid xl:grid-cols-2 2xl:grid-cols-3 gap-4">{unpaidClients.map(renderClientCard)}</div>
+                          )}
+                       </section>
                     </div>
                  )}
               </CardContent>
@@ -1447,9 +1492,8 @@ export default function AdminPage() {
               actorEmpId=""
             />
           </TabsContent>
-          <TabsContent value="submitted" className="mt-4 space-y-6">
-            <SubmittedTrackingBoard jobs={wfSubmitted} onPatchJob={patchJob} onRemoveJob={removeJob} onArchiveJob={archiveJob} canDelete />
-            <WinningBidsBoard jobs={wfWinning} showClientName />
+          <TabsContent value="bo-audit" className="mt-4">
+            <BoAuditPanel canDelete />
           </TabsContent>
           <TabsContent value="archive" className="mt-4">
             <ArchiveBoard jobs={wfArchive} canDelete onRemoveJob={removeJob} />
@@ -1565,137 +1609,27 @@ export default function AdminPage() {
           </TabsContent>
           <TabsContent value="chat" className="mt-4 w-full overflow-hidden"><StaffChat selfId="MD" roster={teamMembers} /></TabsContent>
 
-          {/* ==================== 4b. TEAM ACTIVITY (MD-ONLY GLOBAL ATTRIBUTION) ====================
-              Net-new, additive module: every officer's client_alert suggestions and every
-              live (non-Won/Lost) bid, across the whole team, each row attributed to the
-              employee who owns it. Employee dashboards never see this — GET /api/dispatches
-              and GET /api/bids strictly isolate each officer to their own employee_id there. */}
           <TabsContent value="team-activity" className="mt-4">
-            <div className="space-y-6">
-              <Card className="shadow-sm border-t-4 border-t-blue-600">
-                <CardHeader className="bg-blue-50/50 border-b pb-4 flex flex-row items-center justify-between">
-                  <div>
-                    <CardTitle className="text-[#0A2647] text-lg flex items-center gap-2"><Send className="w-5 h-5 text-blue-600"/> Global Suggestions</CardTitle>
-                    <CardDescription>Waiting for client approval only — parked LIVE tenders and AWAITING_CLIENT. Approved jobs leave this table at MD_CHECKLIST.</CardDescription>
-                  </div>
-                  <Button variant="ghost" size="sm" onClick={() => fetchTeamActivity()} disabled={teamActivityLoading}>
-                    <RefreshCw className={`w-4 h-4 ${teamActivityLoading ? 'animate-spin' : ''}`} />
-                  </Button>
-                </CardHeader>
-                <CardContent className="pt-4 max-h-[450px] overflow-y-auto pr-2">
-                  {teamActivityLoading && suggestionBoardJobs.length === 0 ? (
-                    <div className="text-center py-12 text-slate-400"><Loader2 className="w-6 h-6 mx-auto mb-2 animate-spin"/><p className="text-sm">Loading team suggestions...</p></div>
-                  ) : suggestionBoardJobs.length === 0 ? (
-                    <div className="text-center py-12 text-slate-400"><Send className="w-10 h-10 mx-auto mb-2 opacity-30"/><p className="text-sm">No tenders waiting for client approval.</p></div>
-                  ) : (
-                    <table className="premium-table text-sm text-left">
-                      <thead>
-                        <tr><th>Client</th><th>Bid</th><th>Status</th><th>Last date</th><th>Current handler</th><th>Date</th></tr>
-                      </thead>
-                      <tbody>
-                        {suggestionBoardJobs.map((job) => {
-                          const deadline = jobDeadline(job);
-                          return (
-                          <tr key={job._id || job.id} className={deadline?.urgent ? 'bg-red-50' : undefined}>
-                            <td className="align-top">
-                              <p className="font-semibold text-slate-800 text-xs">{job.parked_client_name || job.client_name || job.parked_client_email || job.client_email || '—'}</p>
-                              <p className="text-[9px] text-slate-400 font-mono">{job.parked_client_email || job.client_email || ''}</p>
-                            </td>
-                            <td className="align-top">
-                              <p className="font-semibold text-xs">{job.bid_no || 'PENDING'}</p>
-                              <p className="text-[10px] text-slate-500 line-clamp-1">{job.title}</p>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                className="mt-1 h-7 text-[10px]"
-                                onClick={() => {
-                                  setBidReportJobId(String(job._id || job.id || ''));
-                                  setActiveTab('bid-report');
-                                }}
-                              >
-                                View Bid Report
-                              </Button>
-                            </td>
-                            <td className="align-top">
-                              <Badge className="text-[10px] border bg-amber-100 text-amber-800 border-amber-200">
-                                {job.status === 'AWAITING_CLIENT' ? 'AWAITING_CLIENT' : 'LIVE (parked)'}
-                              </Badge>
-                            </td>
-                            <td className={`align-top text-xs whitespace-nowrap ${deadline?.urgent ? 'font-bold text-red-600' : 'text-slate-600'}`}>{deadline?.text || '—'}</td>
-                            <td className="align-top text-xs font-semibold text-slate-700 whitespace-nowrap">{currentHandler(job)}</td>
-                            <td className="align-top text-[10px] text-slate-500 whitespace-nowrap">{job.updated_at || job.created_at ? new Date(job.updated_at || job.created_at).toLocaleDateString() : '—'}</td>
-                          </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  )}
-                </CardContent>
-              </Card>
-
-              <Card className="shadow-sm border-t-4 border-t-purple-600">
-                <CardHeader className="bg-purple-50/50 border-b pb-4">
-                  <CardTitle className="text-[#0A2647] text-lg flex items-center gap-2"><Briefcase className="w-5 h-5 text-purple-600"/> Master Live Tracking</CardTitle>
-                    <CardDescription>Internal operations only — MD_CHECKLIST through AWAITING_RECEIPT. SUBMITTED moves to Submitted Tracking; WON stays there; Lost goes to Archive.</CardDescription>
-                </CardHeader>
-                <CardContent className="pt-4 max-h-[450px] overflow-y-auto pr-2">
-                  {teamActivityLoading && masterLiveJobs.length === 0 ? (
-                    <div className="text-center py-12 text-slate-400"><Loader2 className="w-6 h-6 mx-auto mb-2 animate-spin"/><p className="text-sm">Loading live tracking...</p></div>
-                  ) : masterLiveJobs.length === 0 ? (
-                    <div className="text-center py-12 text-slate-400"><Briefcase className="w-10 h-10 mx-auto mb-2 opacity-30"/><p className="text-sm">No jobs in the internal pipeline.</p></div>
-                  ) : (
-                    <table className="premium-table text-sm text-left">
-                      <thead>
-                        <tr><th>Client</th><th>Bid</th><th>Status</th><th>Last date</th><th>Current handler</th><th>SOW</th><th></th></tr>
-                      </thead>
-                      <tbody>
-                        {masterLiveJobs.map((job) => {
-                          const deadline = jobDeadline(job);
-                          return (
-                          <tr key={job._id || job.id} className={deadline?.urgent ? 'bg-red-50' : undefined}>
-                            <td className="align-top text-xs font-semibold">{job.client_name || job.client_email || '—'}</td>
-                            <td className="align-top">
-                              <p className="font-semibold text-xs">{job.bid_no || 'PENDING'}</p>
-                              <p className="text-[10px] text-slate-500 line-clamp-1">{job.title}</p>
-                            </td>
-                            <td className="align-top"><Badge variant="outline" className="text-[10px]">{job.status}</Badge></td>
-                            <td className={`align-top text-xs whitespace-nowrap ${deadline?.urgent ? 'font-bold text-red-600' : 'text-slate-600'}`}>{deadline?.text || '—'}</td>
-                            <td className="align-top text-xs">{currentHandler(job)}</td>
-                            <td className="align-top">
-                              {job.sow ? (
-                                <Button size="sm" variant="outline" className="h-7 text-[10px]" onClick={() => openWorkflowFile(job._id, 'sow')}>View SOW</Button>
-                              ) : '—'}
-                            </td>
-                            <td className="align-top">
-                              <Button
-                                size="sm"
-                                variant="destructive"
-                                className="h-7 text-[10px]"
-                                onClick={async () => {
-                                  const name = job.bid_no || job.title || 'this card';
-                                  if (!window.confirm(`Delete ${name}? It is removed from every board. This cannot be undone.`)) return;
-                                  try {
-                                    await workflowFetch(`/api/workflow/jobs/${job._id}`, { method: 'DELETE' });
-                                    toast.success('Card deleted.');
-                                    removeJob(job._id);
-                                  } catch (err) {
-                                    toast.error(err.message || 'Delete failed.');
-                                  }
-                                }}
-                              >
-                                Delete
-                              </Button>
-                            </td>
-                          </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  )}
-                </CardContent>
-              </Card>
-            </div>
+            <TeamActivityPanel
+              suggestions={suggestionBoardJobs}
+              tracking={masterLiveJobs}
+              loading={teamActivityLoading}
+              onRefresh={fetchTeamActivity}
+              canDelete
+              onOpenReport={(job) => {
+                setBidReportJobId(String(job._id || job.id || ''));
+                setActiveTab('bid-report');
+              }}
+              onDelete={async (job, reason) => {
+                try {
+                  await workflowFetch(withDeleteReason(`/api/workflow/jobs/${job._id}`, reason), { method: 'DELETE' });
+                  toast.success('Card deleted.');
+                  removeJob(job._id);
+                } catch (err) {
+                  toast.error(err.message || 'Delete failed.');
+                }
+              }}
+            />
           </TabsContent>
 
           {/* ==================== 5. OPERATIONS (WITH SLA TRACKER) ==================== */}
@@ -1850,7 +1784,7 @@ export default function AdminPage() {
             </Card>
 
             <div className="grid gap-4 sm:gap-6 mt-6">
-              <Card className="lg:col-span-3 tender-shadow">
+              <Card ref={tendersListRef} className="w-full tender-shadow scroll-mt-20">
                 <CardHeader className="flex flex-col sm:flex-row justify-between sm:items-center gap-4">
                    <div>
                       <CardTitle className="text-[#0A2647] flex items-center gap-2">Published Tenders <Badge variant="outline">{filteredTenders.length}</Badge></CardTitle>
@@ -1860,7 +1794,7 @@ export default function AdminPage() {
                       <Input placeholder="Search Bid No or Title..." value={tenderSearch} onChange={e=>setTenderSearch(e.target.value)} className="pl-9 h-9 w-full bg-white shadow-sm text-xs" />
                    </div>
                 </CardHeader>
-                <CardContent ref={tendersListRef} className="space-y-4 max-h-[70vh] overflow-y-auto pr-2">
+                <CardContent className="space-y-4">
                   {filteredTenders.length === 0 && <p className="text-sm text-muted-foreground text-center py-8">No matching tenders found.</p>}
                   {paginatedTenders.map((t) => (
                     <div
@@ -1905,32 +1839,7 @@ export default function AdminPage() {
                     </div>
                   ))}
 
-                  {/* 🚀 Pagination Controls (20 per page) */}
-                  {totalTenderPages > 1 && (
-                    <div className="flex items-center justify-center gap-4 pt-2 pb-1">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => goToTenderPage(tenderPage - 1)}
-                        disabled={tenderPage === 1}
-                        className="border-2 font-bold text-slate-600 disabled:opacity-40"
-                      >
-                        <ChevronLeft className="w-4 h-4 mr-1" /> Previous
-                      </Button>
-                      <span className="text-xs font-black text-[#0A2647] whitespace-nowrap">
-                        Page {tenderPage} of {totalTenderPages}
-                      </span>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => goToTenderPage(tenderPage + 1)}
-                        disabled={tenderPage === totalTenderPages}
-                        className="border-2 font-bold text-slate-600 disabled:opacity-40"
-                      >
-                        Next <ChevronRight className="w-4 h-4 ml-1" />
-                      </Button>
-                    </div>
-                  )}
+                  <TenderPager page={safeTenderPage} totalPages={totalTenderPages} onChange={setTenderPage} scrollRef={tendersListRef} />
                 </CardContent>
               </Card>
             </div>
@@ -2061,6 +1970,7 @@ export default function AdminPage() {
 
           <TabsContent value="settings" className="mt-4">
             <BrandSettings token={token} />
+            <AchievementsSetup token={token} />
           </TabsContent>
         </Tabs>
         </div>
@@ -2109,12 +2019,6 @@ export default function AdminPage() {
           </DialogContent>
         </Dialog>
 
-
-        <StationeryUploader
-          client={stationeryClient}
-          open={!!stationeryClient}
-          onOpenChange={(open) => { if (!open) setStationeryClient(null); }}
-        />
 
         <GeminiWorkspace
           tenderId={isEditingTender || null}

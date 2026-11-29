@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDeskTab } from '@/lib/use-desk-tab';
 import { useSession } from 'next-auth/react';
 import DashboardNav from '@/components/DashboardNav';
@@ -10,11 +10,16 @@ import LiveTendersPaged from '@/components/workflow/LiveTendersPaged';
 import SuggestClientControls from '@/components/workflow/SuggestClientControls';
 import InternalTrackingBoard from '@/components/workflow/InternalTrackingBoard';
 import DocTeamWorkspace from '@/components/doc-team/DocTeamWorkspace';
-import SubmittedTrackingBoard from '@/components/workflow/SubmittedTrackingBoard';
+import BoAuditPanel from '@/components/workflow/BoAuditPanel';
+import BoPipelineOverview from '@/components/workflow/BoPipelineOverview';
+import TeamActivityPanel from '@/components/reports/TeamActivityPanel';
+import QuotationReviewBoard from '@/components/workflow/QuotationReviewBoard';
+import GmQuotationApprovalBoard from '@/components/workflow/GmQuotationApprovalBoard';
+import BoQueriesBoard from '@/components/workflow/BoQueriesBoard';
+import BoSubmittedBoard from '@/components/workflow/BoSubmittedBoard';
 import WinningBidsBoard from '@/components/workflow/WinningBidsBoard';
 import PublishTenderForm from '@/components/workflow/PublishTenderForm';
 import CreatePublishTaskForm from '@/components/workflow/CreatePublishTaskForm';
-import CompactTenderCard from '@/components/workflow/CompactTenderCard';
 import SuggestionBar from '@/components/workflow/SuggestionBar';
 import ArchiveBoard from '@/components/workflow/ArchiveBoard';
 import StaffChat from '@/components/StaffChat';
@@ -22,6 +27,7 @@ import OpsAlerts from '@/components/OpsAlerts';
 import TeamDirectoryPanel, { openStaffDesk } from '@/components/TeamDirectoryPanel';
 import ClientBidSupportPanel from '@/components/ClientBidSupportPanel';
 import OperationsStoragePanel from '@/components/OperationsStoragePanel';
+import ClientSuggestionHistoryDialog from '@/components/reports/ClientSuggestionHistoryDialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -31,9 +37,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { toast } from 'sonner';
-import { workflowFetch, fetchWorkflowQueue, openWorkflowFile, staffHeaders } from '@/components/workflow/api';
-import { workflowDocActions } from '@/components/workflow/jobDocActions';
-import { viewerFromDesk } from '@/lib/prep-access';
+import { workflowFetch, fetchWorkflowQueue, staffHeaders } from '@/components/workflow/api';
 import { consumeStaffBypass, openClientBypass, rememberRealStaffIdent } from '@/lib/tab-handoff';
 import { useServerDeskRole } from '@/components/DeskAuth';
 import { useStaffPresence } from '@/components/reports/useStaffPresence';
@@ -46,6 +50,7 @@ import {
   belongsOnLiveQueue,
   belongsOnSubmitted,
   belongsOnWinning,
+  belongsOnQuotation,
   dropJob,
   setListIfChanged,
   upsertJob,
@@ -55,12 +60,15 @@ import {
 } from 'lucide-react';
 
 const GM_TABS = [
-  'live', 'suggestion-bar', 'doc-team', 'internal', 'submitted', 'bid-support', 'archive',
+  'live', 'suggestion-bar', 'quote-approval', 'doc-team', 'team-activity', 'bo-audit', 'queries', 'bid-support', 'archive',
   'bid-report', 'clients', 'officers', 'team',
   'pricing', 'alerts', 'chat',
 ];
 const TL_TABS = [
-  'publisher', 'doc-team', 'internal', 'submitted', 'clients', 'team', 'alerts', 'chat',
+  'publisher', 'doc-team', 'internal', 'clients', 'team', 'alerts', 'chat',
+];
+const BO_TABS = [
+  'overview', 'live', 'suggestion-bar', 'quotations', 'internal', 'queries', 'bo-submitted', 'clients', 'team', 'alerts', 'chat',
 ];
 
 export default function StaffOpsDesk({ desk }) {
@@ -68,16 +76,28 @@ export default function StaffOpsDesk({ desk }) {
   const onDesk = deskRole === desk;
   const { data: session } = useSession();
   const [localEmpEmail, setLocalEmpEmail] = useState('');
-  const [activeTab, setActiveTab] = useDeskTab('tab', desk === 'tl' ? 'publisher' : 'live', desk === 'tl' ? TL_TABS : GM_TABS);
+  const tabSet = desk === 'tl' ? TL_TABS : desk === 'bo' ? BO_TABS : GM_TABS;
+  const tabAliases = useMemo(
+    () => (desk === 'gm' ? { submitted: 'bo-audit', internal: 'team-activity' } : {}),
+    [desk],
+  );
+  const [activeTab, setActiveTab] = useDeskTab('tab', desk === 'tl' ? 'publisher' : 'live', tabSet, tabAliases);
+  const [quoteFocus, setQuoteFocus] = useState('review');
+  const [activitySuggestions, setActivitySuggestions] = useState([]);
   const [bidReportJobId, setBidReportJobId] = useState('');
   const [jobs, setJobs] = useState([]);
   const [internalJobs, setInternalJobs] = useState([]);
   const [submittedJobs, setSubmittedJobs] = useState([]);
+  const [quotationJobs, setQuotationJobs] = useState([]);
+  const [queryJobs, setQueryJobs] = useState([]);
   const [winningJobs, setWinningJobs] = useState([]);
   const [archivedJobs, setArchivedJobs] = useState([]);
   const [tenders, setTenders] = useState([]);
   const [clients, setClients] = useState([]);
   const [team, setTeam] = useState([]);
+  const [docTls, setDocTls] = useState([]);
+  const [suggestCounts, setSuggestCounts] = useState({});
+  const [historyClient, setHistoryClient] = useState(null);
   const [officers, setOfficers] = useState([]);
   const [officerSearch, setOfficerSearch] = useState('');
   const [savingOfficer, setSavingOfficer] = useState(false);
@@ -92,6 +112,7 @@ export default function StaffOpsDesk({ desk }) {
     const d = resolveStaffDesignation(user);
     if (desk === 'gm') return d === DESIGNATIONS.GM;
     if (desk === 'tl') return d === DESIGNATIONS.DOC_TEAM_TL;
+    if (desk === 'bo') return d === DESIGNATIONS.BO_TL || d === DESIGNATIONS.BO_MEMBER;
     return d === DESIGNATIONS.DOC_TEAM_MEMBER;
   })();
   const bypassIdent = String(localEmpEmail || '').trim().toLowerCase();
@@ -107,6 +128,9 @@ export default function StaffOpsDesk({ desk }) {
   const selfId = selfFromTeam?.emp_id || jwtEmpId || '';
   const isGm = desk === 'gm';
   const isTl = desk === 'tl';
+  const isBo = desk === 'bo';
+  const isBoTl = resolveStaffDesignation(selfFromTeam || {}) === DESIGNATIONS.BO_TL
+    || (sessionMatchesDesk && resolveStaffDesignation(session?.user || {}) === DESIGNATIONS.BO_TL);
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
   useStaffPresence(activeTab, { enabled: Boolean(staffEmail) });
@@ -118,6 +142,8 @@ export default function StaffOpsDesk({ desk }) {
     setJobs((prev) => applyJobToBoard(prev, job, belongsOnLiveQueue));
     setInternalJobs((prev) => applyJobToBoard(prev, job, belongsOnInternal));
     setSubmittedJobs((prev) => applyJobToBoard(prev, job, belongsOnSubmitted));
+    setQuotationJobs((prev) => applyJobToBoard(prev, job, belongsOnQuotation));
+    setQueryJobs((prev) => upsertJob(prev, job));
     setWinningJobs((prev) => applyJobToBoard(prev, job, belongsOnWinning));
   }, []);
 
@@ -125,15 +151,11 @@ export default function StaffOpsDesk({ desk }) {
     setJobs((prev) => dropJob(prev, id));
     setInternalJobs((prev) => dropJob(prev, id));
     setSubmittedJobs((prev) => dropJob(prev, id));
+    setQuotationJobs((prev) => dropJob(prev, id));
+    setQueryJobs((prev) => dropJob(prev, id));
     setWinningJobs((prev) => dropJob(prev, id));
     setArchivedJobs((prev) => dropJob(prev, id));
   }, []);
-
-  const archiveJob = useCallback((job) => {
-    if (!job) return;
-    removeJob(job._id);
-    setArchivedJobs((prev) => upsertJob(prev, { ...job, archive_reason: job.archive_reason || 'Lost' }));
-  }, [removeJob]);
 
   const load = useCallback(async (tab = activeTabRef.current) => {
     const want = new Set();
@@ -144,10 +166,22 @@ export default function StaffOpsDesk({ desk }) {
     if (tab === 'publisher') want.add('awaiting');
     if (tab === 'suggestion-bar') {
       want.add('parked');
-      want.add('suggestions');
       want.add('clients');
     }
-    if (tab === 'internal') want.add('internal');
+    if (tab === 'internal' || tab === 'team-activity') {
+      want.add('internal');
+    }
+    if (tab === 'team-activity') want.add('activity-mirror');
+    if (tab === 'internal') {
+      want.add('internal');
+      if (desk === 'bo') want.add('doc-tls');
+    }
+    if (tab === 'quotations' || tab === 'quote-approval') want.add('quotation');
+    if (tab === 'queries') want.add('queries');
+    if (tab === 'bo-submitted') {
+      want.add('bo-submitted');
+      want.add('winning');
+    }
     if (tab === 'submitted') {
       want.add('submitted');
       want.add('winning');
@@ -155,6 +189,7 @@ export default function StaffOpsDesk({ desk }) {
     if (tab === 'archive') want.add('archive');
     if (tab === 'officers') want.add('officers');
     if (tab === 'clients') want.add('clients');
+    if (tab === 'clients' && (desk === 'gm' || desk === 'bo')) want.add('suggest-counts');
     if (tab === 'team' || tab === 'chat' || !teamRef.current.length) want.add('team');
     if (want.size === 0 && !teamRef.current.length) want.add('team');
 
@@ -166,12 +201,20 @@ export default function StaffOpsDesk({ desk }) {
       if (want.has('clients')) {
         tasks.clients = fetch('/api/users/approved?directory=1', { credentials: 'include', headers: staffHeaders() }).then((r) => r.json());
       }
+      if (want.has('suggest-counts')) {
+        tasks.suggestCounts = fetch('/api/reports/client-suggestions?summary=1', { credentials: 'include', headers: staffHeaders() })
+          .then((r) => r.json()).catch(() => ({ counts: {} }));
+      }
       if (want.has('team')) tasks.team = workflowFetch('/api/employees');
-      if (want.has('internal')) tasks.internal = fetchWorkflowQueue('internal');
+      if (want.has('doc-tls')) tasks.docTls = workflowFetch('/api/employees?scope=doc_tls').catch(() => ({ team: [] }));
+      if (want.has('internal')) tasks.internal = fetchWorkflowQueue('internal', tab === 'team-activity' ? { sort: 'last_date' } : {});
+      if (want.has('activity-mirror')) tasks.activityMirror = fetchWorkflowQueue('suggestion-mirror').catch(() => ({ jobs: [] }));
       if (want.has('submitted')) tasks.submitted = fetchWorkflowQueue('submitted');
       if (want.has('winning')) tasks.winning = fetchWorkflowQueue('winning');
       if (want.has('parked')) tasks.parked = fetchWorkflowQueue('parked');
-      if (want.has('suggestions')) tasks.suggestions = fetchWorkflowQueue('suggestions');
+      if (want.has('quotation')) tasks.quotation = fetchWorkflowQueue('quotation');
+      if (want.has('queries')) tasks.queries = fetchWorkflowQueue('bo_queries');
+      if (want.has('bo-submitted')) tasks.boSubmitted = fetchWorkflowQueue('bo_submitted');
       if (want.has('awaiting')) tasks.awaiting = fetchWorkflowQueue('awaiting_publish');
       if (want.has('officers')) {
         tasks.officers = fetch('/api/gov-officers', { credentials: 'include', headers: staffHeaders() }).then((r) => r.json()).catch(() => ({ officers: [] }));
@@ -185,8 +228,14 @@ export default function StaffOpsDesk({ desk }) {
       if (got.tenders) setListIfChanged(setTenders, got.tenders.tenders || []);
       if (got.clients) setListIfChanged(setClients, got.clients.users || []);
       if (got.team) setListIfChanged(setTeam, got.team.team || []);
+      if (got.docTls) setDocTls(got.docTls.team || []);
+      if (got.suggestCounts) setSuggestCounts(got.suggestCounts.counts || {});
       if (got.internal) setListIfChanged(setInternalJobs, got.internal.jobs || []);
+      if (got.activityMirror) setActivitySuggestions(got.activityMirror.jobs || []);
       if (got.submitted) setListIfChanged(setSubmittedJobs, got.submitted.jobs || []);
+      if (got.boSubmitted) setListIfChanged(setSubmittedJobs, got.boSubmitted.jobs || []);
+      if (got.quotation) setListIfChanged(setQuotationJobs, got.quotation.jobs || []);
+      if (got.queries) setListIfChanged(setQueryJobs, got.queries.jobs || []);
       if (got.winning) setListIfChanged(setWinningJobs, (got.winning.jobs || []).filter(belongsOnWinning));
       if (got.officers) setListIfChanged(setOfficers, got.officers.officers || []);
       if (got.archive) setListIfChanged(setArchivedJobs, got.archive.jobs || []);
@@ -212,7 +261,7 @@ export default function StaffOpsDesk({ desk }) {
     } catch (err) {
       toast.error(err.message);
     }
-  }, []);
+  }, [desk]);
 
   useEffect(() => {
     if (!onDesk || typeof window === 'undefined') return;
@@ -240,7 +289,6 @@ export default function StaffOpsDesk({ desk }) {
   }, [activeTab, load, onDesk]);
 
   const parkedJobs = jobs.filter((j) => j.status === 'LIVE' && j.parked_client_email);
-  const pendingClientJobs = jobs.filter((j) => j.status === 'AWAITING_CLIENT');
   const internal = internalJobs;
   const submitted = submittedJobs;
   const awaitingPublish = jobs.filter((j) => j.status === 'AWAITING_PUBLISH');
@@ -252,14 +300,34 @@ export default function StaffOpsDesk({ desk }) {
     return [o.name, o.department, o.designation, o.district, o.phone].some((v) => String(v || '').toLowerCase().includes(needle));
   });
 
-  const groups = isGm
+  const groups = isBo
+    ? [
+        { id: 'work', label: 'Work', items: [
+          { value: 'overview', label: 'Pipeline', icon: ClipboardList, color: 'teal' },
+          { value: 'live', label: 'Live Tenders', icon: FileText, color: 'navy' },
+          { value: 'suggestion-bar', label: 'Suggestion Bar', icon: FileText, color: 'amber' },
+          { value: 'quotations', label: 'Quotations', icon: ClipboardList, color: 'blue' },
+          { value: 'internal', label: 'Checklist & Submit', icon: ClipboardList, color: 'blue' },
+          { value: 'queries', label: 'Queries', icon: MessageSquare, color: 'amber' },
+          { value: 'bo-submitted', label: 'Submitted Bids', icon: FileText, color: 'teal' },
+        ] },
+        { id: 'team', label: 'Team', items: [
+          { value: 'clients', label: 'Clients DB', icon: Briefcase, color: 'navy' },
+          { value: 'team', label: 'Team', icon: Users, color: 'blue' },
+          { value: 'alerts', label: 'Alerts', icon: BellRing, color: 'navy' },
+          { value: 'chat', label: 'Chat', icon: MessageSquare, color: 'navy' },
+        ] },
+      ]
+    : isGm
     ? [
         { id: 'work', label: 'Work', items: [
           { value: 'live', label: 'Live Tenders', icon: FileText, color: 'navy' },
           { value: 'suggestion-bar', label: 'Suggestion Bar', icon: FileText, color: 'amber' },
+          { value: 'quote-approval', label: 'Quotation Approval', icon: ClipboardList, color: 'amber' },
           { value: 'doc-team', label: 'Doc Team', icon: ClipboardList, color: 'navy' },
-          { value: 'internal', label: 'Internal Board', icon: ClipboardList, color: 'blue' },
-          { value: 'submitted', label: 'Submitted', icon: FileText, color: 'emerald' },
+          { value: 'team-activity', label: 'Team Activity', icon: Users, color: 'blue' },
+          { value: 'bo-audit', label: 'BO Audit', icon: ClipboardList, color: 'amber' },
+          { value: 'queries', label: 'Queries', icon: MessageSquare, color: 'amber' },
           { value: 'bid-support', label: 'Bid Support', icon: UploadCloud, color: 'blue' },
           { value: 'archive', label: 'Archive', icon: Archive, color: 'slate' },
         ] },
@@ -282,7 +350,6 @@ export default function StaffOpsDesk({ desk }) {
           { value: 'publisher', label: 'Publish', icon: FileText, color: 'navy' },
           { value: 'doc-team', label: 'Doc Team', icon: ClipboardList, color: 'navy' },
           { value: 'internal', label: 'Team Board', icon: ClipboardList, color: 'blue' },
-          { value: 'submitted', label: 'Submitted', icon: FileText, color: 'emerald' },
         ] },
         { id: 'team', label: 'Team', items: [
           { value: 'clients', label: 'Clients DB', icon: Briefcase, color: 'navy' },
@@ -320,24 +387,6 @@ export default function StaffOpsDesk({ desk }) {
     toast.info('Edit mode active. Update details and click save.');
   };
 
-  const handleDeleteTender = async (id) => {
-    if (!confirm('Are you sure you want to permanently delete this tender from the Live Portal?')) return;
-    try {
-      const res = await fetch(`/api/tenders/${id}`, {
-        method: 'DELETE',
-        credentials: 'include',
-        headers: staffHeaders(),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Failed to delete tender.');
-      toast.success('Tender deleted successfully.');
-      if (String(editTender?._id || editTender?.id || '') === String(id)) setEditTender(null);
-      setTenders((prev) => prev.filter((row) => String(row._id || row.id) !== String(id)));
-    } catch (err) {
-      toast.error(err.message || 'Network error');
-    }
-  };
-
   const impersonateClient = (targetEmail) => {
     openClientBypass(targetEmail);
   };
@@ -351,10 +400,10 @@ export default function StaffOpsDesk({ desk }) {
   return (
     <div className="min-h-screen bg-slate-50">
       <header className="navy-gradient text-white sticky top-0 z-30 shadow-lg">
-        <div className="container mx-auto px-4 py-3 flex items-center justify-between">
+        <div className="w-full max-w-full px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div>
-              <h1 className="font-bold text-lg">{isGm ? 'GM Desk' : 'Doc Team TL Desk'}</h1>
+              <h1 className="font-bold text-lg">{isGm ? 'GM Desk' : isBo ? 'BO Desk' : 'Doc Team TL Desk'}</h1>
               <p className="text-[10px] text-emerald-300 font-mono">{selfId} · {staffEmail || '—'}</p>
             </div>
           </div>
@@ -364,9 +413,9 @@ export default function StaffOpsDesk({ desk }) {
           </div>
         </div>
       </header>
-      <main className="container mx-auto px-4 py-6">
+      <main className="w-full max-w-full px-4 py-6">
         <div className="flex flex-col lg:flex-row gap-6 items-start">
-          <DashboardNav groups={groups} activeTab={activeTab} onChange={setActiveTab} title={isGm ? 'GM' : 'TL'} />
+          <DashboardNav groups={groups} activeTab={activeTab} onChange={setActiveTab} title={isGm ? 'GM' : isBo ? 'BO' : 'TL'} />
           <div className="flex-1 min-w-0">
             <Tabs value={activeTab} onValueChange={setActiveTab}>
               {isGm && (
@@ -374,13 +423,13 @@ export default function StaffOpsDesk({ desk }) {
                   <PricingMasterPanel canEdit={false} />
                 </TabsContent>
               )}
-              {isGm && (
+              {(isGm || isBo) && (
                 <TabsContent value="live">
                   <LiveTendersPaged
                     tenders={tenders}
                     pdfEmail={staffEmail}
                     pdfRole="employee"
-                    renderActions={(t) => (
+                    renderActions={isBoTl ? (t) => (
                       <SuggestClientControls
                         tender={t}
                         clients={clients}
@@ -388,121 +437,133 @@ export default function StaffOpsDesk({ desk }) {
                         compact
                         variant="suggest"
                       />
-                    )}
+                    ) : undefined}
                   />
                 </TabsContent>
               )}
-              {isGm && (
+              {(isGm || isBo) && (
                 <TabsContent value="suggestion-bar">
                   <SuggestionBar
                     jobs={parkedJobs}
                     pdfEmail={staffEmail}
+                    canAct={isBoTl}
+                    canAssign={isBoTl}
+                    actorEmpId={selfId}
+                    members={team.filter((member) => resolveStaffDesignation(member) === DESIGNATIONS.BO_MEMBER)}
                     onPatchJob={patchJob}
                     onOpenReport={(job) => {
                       setBidReportJobId(String(job?._id || ''));
                       setActiveTab('bid-report');
                     }}
                   />
-                  {pendingClientJobs.length > 0 && (
-                    <div className="mt-6">
-                      <h3 className="text-sm font-black text-[#0A2647] uppercase tracking-wide mb-3">Pending client approval</h3>
-                      <div className="grid sm:grid-cols-2 gap-3">
-                        {pendingClientJobs.map((j) => (
-                          <div key={j._id} className="space-y-2">
-                            <CompactTenderCard
-                              job={{ ...j, display_status: 'Pending Approval' }}
-                              showClientName
-                              actions={workflowDocActions(j, (job, slot) => openWorkflowFile(job._id, slot).catch((err) => toast.error(err.message || 'Could not open file')), viewerFromDesk(desk, selfId))}
-                            />
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              className="w-full"
-                              onClick={() => {
-                                setBidReportJobId(String(j._id || ''));
-                                setActiveTab('bid-report');
-                              }}
-                            >
-                              View Bid Report
-                            </Button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
                 </TabsContent>
               )}
               {isTl && (
                 <TabsContent value="publisher" className="space-y-6">
-                  <div className="grid lg:grid-cols-5 gap-6">
-                    <div className="lg:col-span-2 space-y-4">
-                      <CreatePublishTaskForm
-                        actorDesk="tl"
-                        actorEmpId={selfId}
-                        members={members}
-                        onCreated={patchJob}
-                      />
-                      <PublishTenderForm
-                        awaitingJobs={awaitingPublish}
-                        editTender={editTender}
-                        onCancelEdit={() => setEditTender(null)}
-                        onPublished={(published) => {
-                          setEditTender(null);
-                          if (published?.job) patchJob(published.job);
-                          const tender = published?.tender || (published?.id ? { ...published, _id: published.id } : null);
-                          if (tender?._id || tender?.id) {
-                            setTenders((prev) => upsertJob(prev, tender));
-                          }
-                        }}
-                      />
-                    </div>
-                    <div className="lg:col-span-3">
-                      <LiveTendersPaged
-                        tenders={tenders}
-                        pdfEmail={staffEmail}
-                        pdfRole="employee"
-                        renderActions={(t) => (
-                          <div className="flex gap-1">
-                            <Button variant="ghost" size="icon" className="h-7 w-7 text-blue-500 hover:text-blue-700 hover:bg-blue-50" onClick={() => handleEditTender(t)}>
-                              <Pencil className="w-3.5 h-3.5" />
-                            </Button>
-                            <Button variant="ghost" size="icon" className="h-7 w-7 text-red-400 hover:text-red-600 hover:bg-red-50" onClick={() => handleDeleteTender(t._id || t.id)}>
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </Button>
-                          </div>
-                        )}
-                      />
-                    </div>
+                  <div className="grid lg:grid-cols-2 gap-6 items-start">
+                    <CreatePublishTaskForm
+                      actorDesk="tl"
+                      actorEmpId={selfId}
+                      members={members}
+                      onCreated={patchJob}
+                    />
+                    <PublishTenderForm
+                      awaitingJobs={awaitingPublish}
+                      editTender={editTender}
+                      onCancelEdit={() => setEditTender(null)}
+                      onPublished={(published) => {
+                        setEditTender(null);
+                        if (published?.job) patchJob(published.job);
+                        const tender = published?.tender || (published?.id ? { ...published, _id: published.id } : null);
+                        if (tender?._id || tender?.id) {
+                          setTenders((prev) => upsertJob(prev, tender));
+                        }
+                      }}
+                    />
                   </div>
+                  <LiveTendersPaged
+                    tenders={tenders}
+                    pdfEmail={staffEmail}
+                    pdfRole="employee"
+                    renderActions={(t) => (
+                      <div className="flex gap-1">
+                        <Button variant="ghost" size="icon" className="h-7 w-7 text-blue-500 hover:text-blue-700 hover:bg-blue-50" onClick={() => handleEditTender(t)}>
+                          <Pencil className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
+                    )}
+                  />
                   <OperationsStoragePanel clients={clients} uploadedBy={staffEmail || selfId} />
                 </TabsContent>
               )}
               <TabsContent value="doc-team">
                 <DocTeamWorkspace role={desk === 'gm' ? 'gm' : 'tl'} actorEmpId={selfId} />
               </TabsContent>
+              {(isBo || isGm) && (
+                <TabsContent value={isBo ? 'quotations' : 'quote-approval'}>
+                  {isBo ? (
+                    <QuotationReviewBoard jobs={quotationJobs} onPatchJob={patchJob} focus={quoteFocus} />
+                  ) : (
+                    <GmQuotationApprovalBoard jobs={quotationJobs} onPatchJob={patchJob} />
+                  )}
+                </TabsContent>
+              )}
+              {(isBo || isGm) && (
+                <TabsContent value="queries">
+                  <BoQueriesBoard
+                    jobs={isGm ? queryJobs : (queryJobs.length ? queryJobs : internal)}
+                    onRefresh={() => load('queries')}
+                    readOnly={isGm}
+                  />
+                </TabsContent>
+              )}
+              {isBo && (
+                <TabsContent value="overview">
+                  <BoPipelineOverview onOpen={(tab, focus) => {
+                    if (focus) setQuoteFocus(focus);
+                    setActiveTab(tab);
+                  }} />
+                </TabsContent>
+              )}
+              {isBo && (
+                <TabsContent value="bo-submitted" className="space-y-6">
+                  <BoSubmittedBoard jobs={submitted} onPatchJob={patchJob} onRemoveJob={removeJob} showOverallSummary={false} />
+                  <WinningBidsBoard jobs={winningJobs} showClientName />
+                </TabsContent>
+              )}
+              {!isGm && (
               <TabsContent value="internal">
                 <InternalTrackingBoard
                   desk={desk}
                   jobs={internal}
-                  tls={tls}
+                  tls={isBo ? docTls : tls}
                   members={members}
                   team={team}
                   onPatchJob={patchJob}
                   onRemoveJob={removeJob}
                   actorEmpId={selfId}
+                  actorIsBoTl={isBoTl}
                 />
               </TabsContent>
-              <TabsContent value="submitted" className="space-y-6">
-                <SubmittedTrackingBoard
-                  jobs={submitted}
-                  onPatchJob={patchJob}
-                  onRemoveJob={removeJob}
-                  onArchiveJob={archiveJob}
-                  actorEmpId=""
-                />
-                <WinningBidsBoard jobs={winningJobs} showClientName />
-              </TabsContent>
+              )}
+              {isGm && (
+                <TabsContent value="team-activity">
+                  <TeamActivityPanel
+                    suggestions={activitySuggestions}
+                    tracking={internal}
+                    onRefresh={() => load('team-activity')}
+                    onOpenReport={(job) => {
+                      setBidReportJobId(String(job?._id || ''));
+                      setActiveTab('bid-report');
+                    }}
+                  />
+                </TabsContent>
+              )}
+              {isGm && (
+                <TabsContent value="bo-audit" className="space-y-6">
+                  <BoAuditPanel />
+                </TabsContent>
+              )}
               {isGm && (
                 <TabsContent value="bid-support">
                   <ClientBidSupportPanel tenders={tenders} pdfEmail={staffEmail} onSuggested={patchJob} />
@@ -518,7 +579,7 @@ export default function StaffOpsDesk({ desk }) {
                   <BidReportDesk initialJobId={bidReportJobId} />
                 </TabsContent>
               )}
-              {(isGm || isTl) && (
+              {(isGm || isTl || isBo) && (
                 <TabsContent value="clients">
                   <Card className="tender-shadow border-t-4 border-t-blue-600">
                     <CardHeader className="bg-blue-50/50 border-b pb-4">
@@ -541,6 +602,16 @@ export default function StaffOpsDesk({ desk }) {
                                 </div>
                                 <Badge className="bg-emerald-100 text-emerald-800 border-0"><CheckCircle2 className="w-3 h-3 mr-1" /> Active</Badge>
                               </div>
+                              {(isGm || isBo) && (
+                                <button
+                                  type="button"
+                                  title="View suggestion history & download PDF"
+                                  onClick={() => setHistoryClient({ email: client.email, name: client.company_name || client.name || client.email })}
+                                  className="mt-1 inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-bold text-blue-700 underline decoration-dotted underline-offset-2 ring-1 ring-blue-200 hover:bg-blue-100"
+                                >
+                                  Suggested: {suggestCounts[String(client.email || '').trim().toLowerCase()] || 0}
+                                </button>
+                              )}
                               <div className="flex flex-col sm:flex-row gap-2 mt-4 pt-4 border-t border-slate-100">
                                 {(client.drive_folder_link || client.drive_link) && (
                                   <Button size="sm" onClick={() => window.open(client.drive_folder_link || client.drive_link, '_blank')} variant="outline" className="flex-1 h-9">
@@ -671,6 +742,14 @@ export default function StaffOpsDesk({ desk }) {
           </div>
         </div>
       </main>
+      {(isGm || isBo) && (
+        <ClientSuggestionHistoryDialog
+          open={Boolean(historyClient)}
+          onOpenChange={(open) => { if (!open) setHistoryClient(null); }}
+          clientEmail={historyClient?.email || ''}
+          clientName={historyClient?.name || ''}
+        />
+      )}
     </div>
   );
 }

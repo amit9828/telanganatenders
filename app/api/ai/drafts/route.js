@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { ObjectId } from 'mongodb';
 import { getDb } from '@/lib/db';
-import { requireStaff } from '@/lib/staff-auth';
+import { requireStaff, resolveActorRole } from '@/lib/staff-auth';
+import { buildDeleteAudit } from '@/lib/bo-team';
 
 export const dynamic = 'force-dynamic';
 
@@ -123,13 +124,21 @@ export async function POST(request) {
 export async function DELETE(request) {
     const denied = await staffOr401(request);
     if (denied) return denied;
+    const actor = await resolveActorRole(request);
+    if (actor.role !== 'MD') return NextResponse.json({ error: 'Only MD can delete.' }, { status: 403 });
     try {
         const { searchParams } = new URL(request.url);
         const id = searchParams.get('id');
         if (!id) return NextResponse.json({ error: 'Missing ID' }, { status: 400 });
 
         const db = await getDb();
+        const reason = String(new URL(request.url).searchParams.get('reason') || '').trim() || null;
         await db.collection('ai_draft_tenders').deleteOne(draftFilter(id));
+        await db.collection('delete_audit_log').insertOne({
+          ...buildDeleteAudit(actor, reason),
+          collection: 'ai_draft_tenders',
+          target: id,
+        }).catch(() => {});
 
         return NextResponse.json({ success: true });
     } catch (e) {

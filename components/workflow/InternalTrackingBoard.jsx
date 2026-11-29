@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import CompactTenderCard from '@/components/workflow/CompactTenderCard';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -12,15 +12,21 @@ import { toast } from 'sonner';
 import { Lock } from 'lucide-react';
 import { workflowFetch, openWorkflowFile } from '@/components/workflow/api';
 import { workflowDocActions, mdDeleteCardAction } from '@/components/workflow/jobDocActions';
+import { askDeleteReason, withDeleteReason } from '@/lib/delete-reason';
 import { canViewPrepFiles, prepLockLabel, viewerFromDesk } from '@/lib/prep-access';
+import { DESIGNATIONS, resolveStaffDesignation } from '@/lib/designations';
+import { jobMatchesBoardSearch, MIN_PREP_FILES } from '@/lib/bo-team';
 
 const STATUS_LABEL = {
-  MD_CHECKLIST: 'MD Checklist',
+  QUOTATION_REVIEW: 'Quotation Review',
+  GM_QUOTE_APPROVAL: 'GM Quotation Approval',
+  CLIENT_QUOTE_APPROVAL: 'Client Quotation Approval',
+  MD_CHECKLIST: 'Checklist Upload (BO)',
   TL_ASSIGN: 'TL Assign',
   MAKER_PREP: 'Employee Prep',
   TL_QC: 'TL QC',
-  GM_QC: 'GM QC',
-  MD_SUBMIT: 'Ready to Submit',
+  GM_QC: 'Legacy GM QC',
+  MD_SUBMIT: 'Ready for BO Submission',
   AWAITING_RECEIPT: 'Awaiting Receipt',
 };
 
@@ -28,6 +34,21 @@ const MD_TEAM_STATUSES = ['TL_ASSIGN', 'MAKER_PREP', 'TL_QC', 'GM_QC'];
 
 function jobId(job) {
   return String(job?._id || job?.id || '');
+}
+
+function isSelfPrep(job, actorEmpId) {
+  return job?.status === 'MAKER_PREP'
+    && job.self_assigned === true
+    && Boolean(String(actorEmpId || '').trim())
+    && String(job.assigned_emp_id || '') === String(actorEmpId || '');
+}
+
+function prepGap(job) {
+  const count = (job?.prep_files || []).length;
+  const bounced = (job?.bounced_slots || []).some(Boolean);
+  if (count < MIN_PREP_FILES) return `Upload bid documents PDF first (${count}/${MIN_PREP_FILES})`;
+  if (bounced) return 'Replace bounced files first';
+  return '';
 }
 
 function partitionInternalJobs(jobs = [], desk, actorEmpId = '') {
@@ -45,8 +66,8 @@ function partitionInternalJobs(jobs = [], desk, actorEmpId = '') {
     const ready = list.filter((job) => job.status === 'MD_SUBMIT' || job.status === 'AWAITING_RECEIPT');
     const team = list.filter((job) => MD_TEAM_STATUSES.includes(job.status));
     return [
-      { title: 'Waiting for MD Checklist', items: checklist },
-      { title: 'Ready to Submit', items: ready },
+      { title: 'Checklist with BO', items: checklist },
+      { title: 'Ready for BO submission', items: ready },
       { title: 'Pending at Team Members', items: [...team, ...unused([...checklist, ...ready, ...team])] },
     ];
   }
@@ -60,10 +81,21 @@ function partitionInternalJobs(jobs = [], desk, actorEmpId = '') {
   }
 
   if (desk === 'tl') {
-    const mine = list.filter((job) => job.status === 'TL_ASSIGN' || job.status === 'TL_QC');
+    const mine = list.filter((job) => job.status === 'TL_ASSIGN' || job.status === 'TL_QC' || isSelfPrep(job, actorEmpId));
     return [
-      { title: 'Waiting for TL QC / Work Assigning', items: mine },
+      { title: 'Waiting for TL QC / Work Assigning / My Documentation', items: mine },
       { title: 'Pending at Team Members', items: unused(mine) },
+    ];
+  }
+
+  if (desk === 'bo') {
+    const checklist = list.filter((job) => job.status === 'MD_CHECKLIST');
+    const ready = list.filter((job) => job.status === 'MD_SUBMIT' || job.status === 'AWAITING_RECEIPT');
+    const docs = list.filter((job) => ['TL_ASSIGN', 'MAKER_PREP', 'TL_QC', 'GM_QC'].includes(job.status));
+    return [
+      { title: 'Checklist upload', items: checklist },
+      { title: 'Ready for submission', items: ready },
+      { title: 'In documentation', items: [...docs, ...unused([...checklist, ...ready, ...docs])] },
     ];
   }
 
@@ -90,6 +122,7 @@ function InternalTrackingBoard({
   onRemoveJob,
   jobs = [],
   actorEmpId = '',
+  actorIsBoTl = false,
 }) {
   const [checklistJob, setChecklistJob] = useState(null);
   const [checklistFile, setChecklistFile] = useState(null);
@@ -103,6 +136,11 @@ function InternalTrackingBoard({
   const [bounceSlots, setBounceSlots] = useState([]);
   const [bounceNote, setBounceNote] = useState('');
   const [busyId, setBusyId] = useState('');
+  const [submitterJob, setSubmitterJob] = useState(null);
+  const [submitterId, setSubmitterId] = useState('');
+  const [focusPrepId, setFocusPrepId] = useState('');
+  const [query, setQuery] = useState('');
+  const boMembers = (team || []).filter((member) => resolveStaffDesignation(member) === DESIGNATIONS.BO_MEMBER);
 
   const applyResult = (job, data) => {
     if (data?.job) onPatchJob?.(data.job);
@@ -152,9 +190,10 @@ function InternalTrackingBoard({
 
   const deleteCard = (job) => {
     const name = job.bid_no || job.title || 'this card';
-    if (!window.confirm(`Delete ${name}? It is removed from every board. This cannot be undone.`)) return;
+    const reason = askDeleteReason(`Delete ${name}? It is removed from every board. This cannot be undone.`);
+    if (reason === null) return;
     return run(job, async () => {
-      await workflowFetch(`/api/workflow/jobs/${job._id}`, { method: 'DELETE' });
+      await workflowFetch(withDeleteReason(`/api/workflow/jobs/${job._id}`, reason), { method: 'DELETE' });
       toast.success('Card deleted.');
       return { archived: true };
     }, { remove: true });
@@ -241,7 +280,44 @@ function InternalTrackingBoard({
     setBounceSlots([]);
   };
 
-  const sections = useMemo(() => partitionInternalJobs(jobs, desk, actorEmpId), [jobs, desk, actorEmpId]);
+  const visibleJobs = useMemo(() => (jobs || []).filter((job) => jobMatchesBoardSearch(job, query)), [jobs, query]);
+  const sections = useMemo(() => partitionInternalJobs(visibleJobs, desk, actorEmpId), [visibleJobs, desk, actorEmpId]);
+
+  useEffect(() => {
+    if (!focusPrepId) return undefined;
+    const timer = setTimeout(() => {
+      document.getElementById(`prep-panel-${focusPrepId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 50);
+    const clear = setTimeout(() => setFocusPrepId(''), 4000);
+    return () => { clearTimeout(timer); clearTimeout(clear); };
+  }, [focusPrepId]);
+
+  const markDocsComplete = (job) => {
+    const gap = prepGap(job);
+    if (gap) return toast.error(gap);
+    return run(job, () => workflowFetch(`/api/workflow/jobs/${job._id}/advance`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'docs_complete' }),
+    }), { optimistic: { status: 'MD_SUBMIT' } });
+  };
+
+  const takeDocsMyself = async (job) => {
+    const data = await run(job, () => workflowFetch(`/api/workflow/jobs/${job._id}/advance`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'self_assign' }),
+    }), { optimistic: { status: 'MAKER_PREP', self_assigned: true, assigned_emp_id: actorEmpId } });
+    if (!data) return;
+    toast.success('Upload the bid document PDFs, then mark Documentation complete.');
+    setFocusPrepId(job._id);
+  };
+
+  const claimSubmission = async (job) => {
+    const data = await run(job, () => workflowFetch(`/api/workflow/jobs/${job._id}/advance`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'assign_bo_submitter', assigned_emp_id: actorEmpId }),
+    }));
+    if (data) toast.success('You are the submitter. Next: Submit Bid.');
+  };
 
   const uploadPrepFile = async (job, file, slot) => {
     const form = new FormData();
@@ -253,17 +329,36 @@ function InternalTrackingBoard({
 
   const renderJobCard = (job) => {
     const cardBusy = busyId === job._id;
-    const viewer = viewerFromDesk(desk, actorEmpId);
+    const viewer = viewerFromDesk(desk, actorEmpId, { boTl: actorIsBoTl });
     const prepOpen = canViewPrepFiles(viewer, job);
     const prepLock = prepLockLabel(job.status);
     const actions = [
       ...workflowDocActions(job, openFile, viewer),
     ];
-    if (desk === 'md' && job.status === 'MD_CHECKLIST') {
-      actions.push({ label: 'Upload checklist + TL', variant: 'default', icon: 'upload', disabled: cardBusy, onClick: () => setChecklistJob(job) });
+    if (desk === 'bo' && job.drive_bid_folder_link) {
+      const driveLink = job.drive_bid_folder_link;
+      actions.push({
+        label: 'Open Drive folder',
+        icon: 'file',
+        onClick: () => window.open(driveLink, '_blank', 'noopener,noreferrer'),
+      });
     }
-    if ((desk === 'tl' || desk === 'md') && job.status === 'TL_ASSIGN') {
+    if (desk === 'bo' && job.status === 'MD_CHECKLIST') {
+      actions.push({
+        label: 'Upload Checklist PDF + Doc TL',
+        variant: 'default',
+        icon: 'upload',
+        disabled: cardBusy,
+        onClick: () => { setChecklistFile(null); setTlId(''); setChecklistJob(job); },
+      });
+    }
+    if (desk === 'tl' && job.status === 'TL_ASSIGN') {
       actions.push({ label: 'Assign employee', variant: 'default', disabled: cardBusy, onClick: () => { setMakerId(''); setMakerJob(job); } });
+      actions.push({
+        label: cardBusy ? 'Taking…' : 'Do it myself',
+        disabled: cardBusy,
+        onClick: () => takeDocsMyself(job),
+      });
     }
     if (desk === 'employee' && job.status === 'MAKER_PREP') {
       actions.push({
@@ -279,16 +374,16 @@ function InternalTrackingBoard({
         },
       });
     }
-    if (desk === 'tl' && job.status === 'TL_QC') {
+    if (desk === 'tl' && (isSelfPrep(job, actorEmpId) || job.status === 'TL_QC')) {
+      const gap = prepGap(job);
       actions.push({
-        label: cardBusy ? 'Sending…' : 'Pass to GM',
-        variant: 'default',
-        disabled: cardBusy,
-        onClick: () => run(job, () => workflowFetch(`/api/workflow/jobs/${job._id}/advance`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'send_gm' }),
-        }), { optimistic: { status: 'GM_QC' } }),
+        label: cardBusy ? 'Finishing…' : (gap || 'Documentation complete'),
+        variant: gap ? 'outline' : 'default',
+        disabled: cardBusy || Boolean(gap),
+        onClick: () => markDocsComplete(job),
       });
+    }
+    if (desk === 'tl' && job.status === 'TL_QC') {
       actions.push({
         label: 'Bounce',
         disabled: cardBusy,
@@ -311,9 +406,27 @@ function InternalTrackingBoard({
         onClick: () => openGmBounce(job),
       });
     }
-    if (desk === 'md' && job.status === 'MD_SUBMIT') {
+    const submitterEmpId = String(job.bo_submitter?.emp_id || '');
+    const isMySubmission = Boolean(submitterEmpId) && submitterEmpId === String(actorEmpId || '');
+    const mayActOnSubmission = actorIsBoTl || isMySubmission;
+    if (desk === 'bo' && actorIsBoTl && job.status === 'MD_SUBMIT' && !submitterEmpId) {
       actions.push({
-        label: cardBusy ? 'Submitting…' : 'Submit Tender',
+        label: cardBusy ? 'Taking…' : 'Do it myself',
+        variant: 'default',
+        disabled: cardBusy,
+        onClick: () => claimSubmission(job),
+      });
+    }
+    if (desk === 'bo' && actorIsBoTl && (job.status === 'MD_SUBMIT' || job.status === 'AWAITING_RECEIPT')) {
+      actions.push({
+        label: submitterEmpId ? 'Reassign' : 'Assign to BO Member',
+        disabled: cardBusy,
+        onClick: () => { setSubmitterId(''); setSubmitterJob(job); },
+      });
+    }
+    if (desk === 'bo' && job.status === 'MD_SUBMIT' && submitterEmpId && mayActOnSubmission) {
+      actions.push({
+        label: cardBusy ? 'Submitting…' : 'Submit Bid',
         variant: 'default',
         disabled: cardBusy,
         onClick: () => run(job, async () => {
@@ -326,9 +439,9 @@ function InternalTrackingBoard({
         }, { optimistic: { status: 'AWAITING_RECEIPT' } }),
       });
     }
-    if (desk === 'md' && job.status === 'AWAITING_RECEIPT') {
+    if (desk === 'bo' && job.status === 'AWAITING_RECEIPT' && mayActOnSubmission) {
       actions.push({
-        label: cardBusy ? 'Uploading pack…' : 'Receipt + Drive',
+        label: cardBusy ? 'Uploading pack…' : 'Upload Receipt PDF',
         icon: 'upload',
         variant: 'default',
         disabled: cardBusy,
@@ -351,11 +464,30 @@ function InternalTrackingBoard({
             Bounce note: {job.bounce_note}
           </p>
         )}
-        {desk === 'employee' && job.status === 'MAKER_PREP' && (
-          <div className="mt-2 rounded-lg border border-slate-200 bg-white p-3 space-y-2">
-            <p className="text-[11px] font-black text-[#0A2647] uppercase tracking-wide">Additional Documentations</p>
+        {desk === 'bo' && job.status === 'MD_SUBMIT' && (
+          <p className="mt-2 text-[11px] text-slate-600 bg-slate-50 border border-slate-100 rounded-md px-2 py-1.5">
+            {submitterEmpId
+              ? `Submitter: ${job.bo_submitter?.name || submitterEmpId}. Next: Submit Bid, then upload the receipt PDF.`
+              : actorIsBoTl
+                ? 'Choose Do it myself or Assign to BO Member before submitting.'
+                : 'Waiting for the BO Team Lead to pick a submitter.'}
+          </p>
+        )}
+        {desk === 'bo' && job.status === 'AWAITING_RECEIPT' && (
+          <p className="mt-2 text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-100 rounded-md px-2 py-1.5">
+            Upload the GeM receipt PDF to finish submission (client verifies by OTP).
+          </p>
+        )}
+        {((desk === 'employee' && job.status === 'MAKER_PREP') || (desk === 'tl' && isSelfPrep(job, actorEmpId))) && (
+          <div
+            id={`prep-panel-${job._id}`}
+            className={`mt-2 rounded-lg border bg-white p-3 space-y-2 transition-shadow ${focusPrepId === job._id ? 'border-emerald-400 ring-2 ring-emerald-300' : 'border-slate-200'}`}
+          >
+            <p className="text-[11px] font-black text-[#0A2647] uppercase tracking-wide">
+              {desk === 'tl' ? 'Bid Documents (PDF)' : 'Additional Documentations'}
+            </p>
             <p className="text-[10px] text-slate-500">
-              Upload at least 2 files before Send to TL. {(job.prep_files || []).length} stored.
+              Upload at least {MIN_PREP_FILES} files before {desk === 'tl' ? 'Documentation complete' : 'Send to TL'}. {(job.prep_files || []).length} stored.
             </p>
             {(job.prep_files || []).length > 0 && (
               <ul className="space-y-1">
@@ -451,9 +583,17 @@ function InternalTrackingBoard({
 
   return (
     <div className="space-y-3">
-      <h3 className="font-bold text-[#0A2647]">Internal tracking</h3>
-      {jobs.length === 0 && <p className="text-sm text-slate-400">No jobs in the internal pipeline.</p>}
-      {sections.map((section) => (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-bold text-[#0A2647]">Internal tracking</h3>
+        <Input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search by tender number or client..."
+          className="h-8 max-w-xs text-xs"
+        />
+      </div>
+      {visibleJobs.length === 0 && <p className="text-sm text-slate-400">{query.trim() ? 'No tender matches that search.' : 'No jobs in the internal pipeline.'}</p>}
+      {visibleJobs.length > 0 && sections.map((section) => (
         <div key={section.title} className="space-y-2">
           <h4 className="text-sm font-semibold text-[#0A2647]">{section.title}</h4>
           {section.items.length === 0 ? (
@@ -468,14 +608,15 @@ function InternalTrackingBoard({
 
       <Dialog open={!!checklistJob} onOpenChange={() => setChecklistJob(null)}>
         <DialogContent>
-          <DialogHeader><DialogTitle>Checklist PDF + Team Lead</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>Upload Checklist PDF + Doc TL</DialogTitle></DialogHeader>
+          <p className="text-xs text-slate-500">Both the checklist PDF and a Doc TL are required. The job moves to TL Assign only after both are sent.</p>
           <div className="space-y-3">
             <div>
               <Label>Checklist document *</Label>
               <input type="file" accept="application/pdf" className="mt-1 block w-full text-sm" onChange={(e) => setChecklistFile(e.target.files?.[0] || null)} />
             </div>
             <div>
-              <Label>Route to TL *</Label>
+              <Label>Route to Doc TL *</Label>
               <Select value={tlId} onValueChange={setTlId}>
                 <SelectTrigger className="mt-1"><SelectValue placeholder="Select TL" /></SelectTrigger>
                 <SelectContent>
@@ -485,7 +626,7 @@ function InternalTrackingBoard({
             </div>
           </div>
           <DialogFooter>
-            <Button onClick={submitChecklist} disabled={busyId === checklistJob?._id}>Route</Button>
+            <Button onClick={submitChecklist} disabled={!checklistFile || !tlId || busyId === checklistJob?._id}>Route</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -566,6 +707,39 @@ function InternalTrackingBoard({
           <DialogFooter>
             <Button variant="outline" onClick={() => setBounceJob(null)}>Cancel</Button>
             <Button onClick={submitBounce} disabled={busyId === bounceJob?._id} className="bg-red-600 hover:bg-red-700">Bounce</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!submitterJob} onOpenChange={() => setSubmitterJob(null)}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Assign to BO Member</DialogTitle></DialogHeader>
+          <Select value={submitterId} onValueChange={setSubmitterId}>
+            <SelectTrigger><SelectValue placeholder="BO member" /></SelectTrigger>
+            <SelectContent>
+              {boMembers.map((member) => (
+                <SelectItem key={member.emp_id} value={member.emp_id}>{member.name} ({member.emp_id})</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSubmitterJob(null)}>Cancel</Button>
+            <Button
+              disabled={!submitterId || busyId === submitterJob?._id}
+              onClick={() => {
+                const job = submitterJob;
+                const assigned_emp_id = submitterId;
+                setSubmitterJob(null);
+                if (!job) return;
+                run(job, () => workflowFetch(`/api/workflow/jobs/${job._id}/advance`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ action: 'assign_bo_submitter', assigned_emp_id }),
+                }));
+              }}
+            >
+              Assign
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Check, Phone } from 'lucide-react';
 import { toast } from 'sonner';
-import { PRICING_DEFAULTS, UNLIMITED_DURATIONS, paygBase, unlimitedBase } from '@/lib/billing-schema';
+import { PRICING_DEFAULTS, paygBase, unlimitedBase, unlimitedTerms } from '@/lib/billing-schema';
 
 function subscribeIntent(base, extra) {
   return { ...extra, previewBase: Math.round((Number(base) || 0) * 100) / 100 };
@@ -89,12 +89,13 @@ function PriceChecks({ rows, picked, onToggle, priceOf, dense = false, showPrice
   );
 }
 
-export default function GrowthPartnerPricing({ onSubscribe, onGuestRegistration, access, cardsOnly = false, initialItems }) {
+export default function GrowthPartnerPricing({ onSubscribe, onGuestRegistration, access, cardsOnly = false, initialItems, channel = 'dashboard' }) {
   const seeded = Array.isArray(initialItems) && initialItems.length ? initialItems : null;
   const [items, setItems] = useState(seeded || INITIAL_ITEMS);
   const [bids, setBids] = useState('1');
   const [trackKey, setTrackKey] = useState('track_1m');
-  const [unlimitedMonths, setUnlimitedMonths] = useState(1);
+  const terms = unlimitedTerms(channel);
+  const [unlimitedMonths, setUnlimitedMonths] = useState(channel === 'homepage' ? 3 : 1);
   const [registration, setRegistration] = useState([]);
   const [thirdParty, setThirdParty] = useState([]);
   const [core, setCore] = useState([]);
@@ -123,8 +124,8 @@ export default function GrowthPartnerPricing({ onSubscribe, onGuestRegistration,
   const bidCountValid = Number.isFinite(bidCount) && bidCount >= 1;
   const paygTotal = bidCountValid ? paygBase(paygItem, bidCount) : 0;
   const unlimitedItem = items.find((item) => item.service_key === 'saas_unlimited');
-  const unlimitedTerm = UNLIMITED_DURATIONS.find((row) => row.months === unlimitedMonths) || UNLIMITED_DURATIONS[0];
-  const unlimitedTotal = unlimitedBase(unlimitedItem, unlimitedMonths);
+  const unlimitedTerm = terms.find((row) => row.months === unlimitedMonths) || terms[0];
+  const unlimitedTotal = unlimitedBase(unlimitedItem, unlimitedTerm.months, channel) || 0;
   const regTotal = useMemo(() => sumKeys(registration), [registration, items]);
   const coreTotal = useMemo(() => sumKeys(core), [core, items]);
 
@@ -175,9 +176,12 @@ export default function GrowthPartnerPricing({ onSubscribe, onGuestRegistration,
     }
   };
 
+  const subscribe = (base, extra) => onSubscribe?.(subscribeIntent(base, { ...extra, pricingChannel: channel }));
   const planCards = (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6 items-stretch">
-              {!access?.unlimitedActive && (
+        <div className={channel === 'homepage'
+          ? 'mx-auto grid w-full max-w-5xl grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6 items-stretch'
+          : 'grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6 items-stretch'}>
+              {channel !== 'homepage' && !access?.unlimitedActive && (
               <article className="w-full max-w-full rounded-3xl bg-white border border-slate-200 shadow-xl hover:-translate-y-1 hover:shadow-2xl transition p-5 sm:p-6 flex flex-col min-w-0">
                 <p className="text-xs font-bold uppercase tracking-widest text-emerald-600">Core subscription</p>
                 <h3 className="text-2xl font-black text-[#0A2647] mt-2">Pay-As-You-Go</h3>
@@ -187,7 +191,7 @@ export default function GrowthPartnerPricing({ onSubscribe, onGuestRegistration,
                 <label className="mt-4 text-sm font-semibold text-slate-700" htmlFor={cardsOnly ? 'promo-bid-count' : 'bid-count'}>Number of bids</label>
                 <input id={cardsOnly ? 'promo-bid-count' : 'bid-count'} type="number" min="1" inputMode="numeric" value={bids} onChange={(e) => setBids(e.target.value)} className="mt-2 h-11 w-full rounded-lg border border-slate-200 px-3 text-lg font-bold text-[#0A2647]" />
                 <div className="mt-5 flex-1"><FeatureList items={PAYG_FEATURES} /></div>
-                <Button className="mt-6 w-full bg-[#0A2647] hover:bg-emerald-600 h-11" disabled={!bidCountValid} onClick={() => { if (bidCountValid) onSubscribe?.(subscribeIntent(paygTotal, { planId: 'custom_bids_10', bidCount })); }}>Subscribe</Button>
+                <Button className="mt-6 w-full bg-[#0A2647] hover:bg-emerald-600 h-11" disabled={!bidCountValid} onClick={() => { if (bidCountValid) subscribe(paygTotal, { planId: 'custom_bids_10', bidCount }); }}>Subscribe</Button>
               </article>
               )}
 
@@ -197,19 +201,15 @@ export default function GrowthPartnerPricing({ onSubscribe, onGuestRegistration,
                 <h3 className="text-2xl font-black mt-2">Unlimited</h3>
                 <p className="text-sm text-slate-300 mt-1">Full-service bidding for active businesses.</p>
                 <p className="text-4xl font-black mt-5">{rupee(unlimitedTotal)}</p>
-                <p className="text-xs font-semibold text-emerald-300 mt-1">
-                  for {unlimitedTerm.label}{unlimitedTerm.discount ? ` · save ${Math.round(unlimitedTerm.discount * 100)}%` : ''}
-                </p>
+                <p className="text-xs font-semibold text-emerald-300 mt-1">for {unlimitedTerm.label}</p>
                 <label className="mt-4 text-sm font-semibold text-slate-200" htmlFor={cardsOnly ? 'promo-unlimited-duration' : 'unlimited-duration'}>Duration</label>
                 <select id={cardsOnly ? 'promo-unlimited-duration' : 'unlimited-duration'} value={unlimitedMonths} onChange={(e) => setUnlimitedMonths(Number(e.target.value))} className="mt-2 h-11 w-full rounded-lg border border-emerald-400/40 bg-white px-3 text-sm text-[#0A2647]">
-                  {UNLIMITED_DURATIONS.map((row) => (
-                    <option key={row.months} value={row.months}>
-                      {row.label}{row.discount ? ` (save ${Math.round(row.discount * 100)}%)` : ''}
-                    </option>
+                  {terms.map((row) => (
+                    <option key={row.months} value={row.months}>{row.optionLabel || row.label}</option>
                   ))}
                 </select>
                 <div className="mt-5 flex-1"><FeatureList items={UNLIMITED_FEATURES} light /></div>
-                <Button className="mt-6 w-full bg-emerald-500 hover:bg-emerald-400 text-[#0A2647] font-black h-11" onClick={() => onSubscribe?.(subscribeIntent(unlimitedTotal, { planId: 'saas_unlimited', months: unlimitedMonths }))}>{access?.paygActive ? 'Upgrade to Unlimited' : 'Subscribe'}</Button>
+                <Button className="mt-6 w-full bg-emerald-500 hover:bg-emerald-400 text-[#0A2647] font-black h-11" onClick={() => subscribe(unlimitedTotal, { planId: 'saas_unlimited', months: unlimitedMonths })}>{access?.paygActive ? 'Upgrade to Unlimited' : 'Subscribe'}</Button>
               </article>
 
               <article className="w-full max-w-full rounded-3xl bg-white border border-slate-200 shadow-xl hover:-translate-y-1 hover:shadow-2xl transition p-5 sm:p-6 flex flex-col min-w-0">
@@ -222,7 +222,7 @@ export default function GrowthPartnerPricing({ onSubscribe, onGuestRegistration,
                   {TRACK_OPTIONS.map((option) => <option key={option.key} value={option.key}>{option.label}</option>)}
                 </select>
                 <div className="mt-5 flex-1"><FeatureList items={TRACK_FEATURES} /></div>
-                <Button className="mt-6 w-full bg-[#0A2647] hover:bg-emerald-600 h-11" onClick={() => onSubscribe?.(subscribeIntent(priceOf(trackKey), { planId: trackKey }))}>Subscribe</Button>
+                <Button className="mt-6 w-full bg-[#0A2647] hover:bg-emerald-600 h-11" onClick={() => subscribe(priceOf(trackKey), { planId: trackKey })}>Subscribe</Button>
               </article>
             </div>
   );

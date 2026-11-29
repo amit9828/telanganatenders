@@ -1,10 +1,8 @@
 'use client';
 
 import CompactTenderCard, { TrackingProgressBar } from '@/components/workflow/CompactTenderCard';
-
-function clientGroupName(job) {
-  return job.client_name || job.company_name || job.client_email || 'Unknown client';
-}
+import ResultQuotes from '@/components/workflow/ResultQuotes';
+import { groupJobsByClient } from '@/lib/bo-team';
 
 export default function WinningBidsBoard({
   jobs = [],
@@ -24,21 +22,28 @@ export default function WinningBidsBoard({
       icon: 'file',
       onClick: () => window.open(driveLink, '_blank', 'noopener,noreferrer'),
     }] : [];
+    const price = Number(job.l1_price);
     return (
-      <CompactTenderCard
-        key={job._id}
-        job={job}
-        showClientName={showName}
-        showWinBadge
-        progress={(
-          <TrackingProgressBar
-            job={job}
-            stages={barStages}
-            activeLabel={activeLabel}
-          />
-        )}
-        actions={[...docActions, ...driveAction]}
-      />
+      <div key={job._id} className="space-y-1">
+        <CompactTenderCard
+          job={job}
+          showClientName={showName}
+          showWinBadge
+          progress={(
+            <TrackingProgressBar
+              job={job}
+              stages={barStages}
+              activeLabel={activeLabel}
+            />
+          )}
+          actions={[...docActions, ...driveAction]}
+        />
+        {showClientName
+          ? <ResultQuotes job={job} />
+          : (price > 0 && (
+            <p className="px-1 text-xs font-semibold text-emerald-800">Winning price: ₹{price.toLocaleString('en-IN')}</p>
+          ))}
+      </div>
     );
   };
 
@@ -46,20 +51,17 @@ export default function WinningBidsBoard({
   if (won.length === 0) {
     body = <p className="text-sm text-slate-400">No won tenders yet.</p>;
   } else if (showClientName) {
-    const groups = new Map();
-    won.forEach((job) => {
-      const name = clientGroupName(job);
-      if (!groups.has(name)) groups.set(name, []);
-      groups.get(name).push(job);
-    });
-    const names = [...groups.keys()].sort((a, b) => a.localeCompare(b));
+    const groups = groupJobsByClient(won);
     body = (
       <div className="space-y-5">
-        {names.map((name) => (
-          <section key={name} className="space-y-2">
-            <h4 className="text-sm font-bold text-[#0A2647] border-b border-slate-200 pb-1">{name}</h4>
+        {groups.map((group) => (
+          <section key={group.key} className="space-y-2">
+            <h4 className="flex items-center gap-2 border-b border-slate-200 pb-1 text-sm font-bold text-[#0A2647]">
+              {group.name}
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">{group.jobs.length}</span>
+            </h4>
             <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
-              {groups.get(name).map((job) => renderCard(job, { showName: false, showDrive: true }))}
+              {group.jobs.map((job) => renderCard(job, { showName: false, showDrive: true }))}
             </div>
           </section>
         ))}

@@ -15,7 +15,7 @@ import { toast } from 'sonner';
 
 import {
   CalendarDays, ChevronLeft, ChevronRight, FileText, MapPin, Building2, Clock, Lock, Mail, CheckCircle2,
-  Filter, Search, UserCog, Briefcase, LogOut, Award, Loader2, Star,
+  Filter, Search, UserCog, Briefcase, LogOut, Award, Loader2,
   FileBadge, Activity, Eye, User, Sparkles, X, Phone, Smartphone
 } from 'lucide-react';
 import { TS_DISTRICTS, AP_DISTRICTS } from '@/lib/regions';
@@ -24,6 +24,7 @@ import { numberedPageList } from '@/components/workflow/api';
 import { liveTendersOnly } from '@/lib/tender-sort';
 import { rememberRealClientIdent, rememberRealStaffIdent } from '@/lib/tab-handoff';
 import GrowthPartnerPricing from '@/components/GrowthPartnerPricing';
+import AchievementsCarousel from '@/components/AchievementsCarousel';
 import { hasCorePlanView } from '@/lib/billing-access';
 import ViewUnlockModal from '@/components/ViewUnlockModal';
 
@@ -201,8 +202,6 @@ export default function App({ initialItems = [], handoffQuery = false }) {
   // Visitor API State
   const [visitors, setVisitors] = useState({ total: "Loading...", today: "..." });
 
-  const [clientRegForm, setClientRegForm] = useState({ name: '', phone: '', enterprise: '' });
-  const [submittingClientReg, setSubmittingClientReg] = useState(false);
 
   const [queryForm, setQueryForm] = useState({ name: '', phone: '', enterprise_name: '', area: '', query: '' });
   const [submittingLead, setSubmittingLead] = useState(false);
@@ -472,18 +471,6 @@ export default function App({ initialItems = [], handoffQuery = false }) {
     }
   };
 
-  const handleClientReg = async (e) => {
-    e.preventDefault();
-    if (!clientRegForm.phone || clientRegForm.phone.length < 10) return toast.error("Enter a valid phone number");
-    setSubmittingClientReg(true);
-    try {
-      await fetch('/api/client-prereg', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(clientRegForm) });
-      toast.success('Details saved. Continuing to sign in.');
-      setClientRegForm({ name: '', phone: '', enterprise: '' });
-      setTimeout(() => { handleClientLogin(); }, 1500);
-    } catch (err) { toast.error("Failed to register. Try again."); } finally { setSubmittingClientReg(false); }
-  };
-
   const handleGuestQuery = async (e) => {
     e.preventDefault();
     if (!queryForm.phone || queryForm.phone.length < 10) return toast.error("Enter a valid phone number");
@@ -605,6 +592,7 @@ export default function App({ initialItems = [], handoffQuery = false }) {
       else sessionStorage.removeItem('tt_pending_bid_count');
       if (intent?.months) sessionStorage.setItem('tt_pending_months', String(intent.months));
       else sessionStorage.removeItem('tt_pending_months');
+      sessionStorage.setItem('tt_pending_pricing_channel', intent?.pricingChannel === 'homepage' ? 'homepage' : 'dashboard');
       if (planIds?.length) sessionStorage.setItem('tt_pending_plans', JSON.stringify(planIds));
       else sessionStorage.removeItem('tt_pending_plans');
       if (intent?.tenderId) sessionStorage.setItem('tt_pending_tender', intent.tenderId);
@@ -973,26 +961,6 @@ export default function App({ initialItems = [], handoffQuery = false }) {
             </CardContent>
           </Card>
 
-          <Card className="border-0 shadow-2xl bg-gradient-to-br from-amber-500 to-orange-600 text-white rounded-xl overflow-hidden relative transform transition hover:scale-[1.02] w-full">
-            <div className="absolute top-0 right-0 w-32 h-32 bg-white opacity-10 rounded-full blur-2xl transform translate-x-10 -translate-y-10 pointer-events-none"></div>
-            <CardContent className="p-6 relative z-10 w-full">
-              <div className="flex items-center gap-2 mb-1">
-                <Star className="w-5 h-5 text-yellow-200 fill-yellow-200" />
-                <h2 className="font-black text-xl text-white uppercase tracking-wide">Register as Client</h2>
-              </div>
-              <p className="text-[11px] text-orange-100 mb-4 font-bold uppercase tracking-wider border-b border-orange-400/50 pb-2">Premium Partner Pre-Registration</p>
-              
-              <form onSubmit={handleClientReg} className="flex flex-col gap-3 w-full">
-                <div><Input required placeholder="Your Name" value={clientRegForm.name} onChange={e => setClientRegForm({...clientRegForm, name: e.target.value})} className="bg-white/20 border-white/30 text-white placeholder:text-white/70 h-10 font-medium w-full" /></div>
-                <div><Input required type="tel" placeholder="Phone Number" value={clientRegForm.phone} onChange={e => setClientRegForm({...clientRegForm, phone: e.target.value})} className="bg-white/20 border-white/30 text-white placeholder:text-white/70 h-10 font-medium w-full" /></div>
-                <div><Input required placeholder="Enterprise / Company Name" value={clientRegForm.enterprise} onChange={e => setClientRegForm({...clientRegForm, enterprise: e.target.value})} className="bg-white/20 border-white/30 text-white placeholder:text-white/70 h-10 font-medium w-full" /></div>
-                <Button type="submit" disabled={submittingClientReg} className="bg-white text-orange-600 hover:bg-slate-100 font-black w-full shadow-lg mt-2 h-11 text-sm uppercase tracking-wide">
-                   {submittingClientReg ? <Loader2 className="w-5 h-5 animate-spin"/> : 'Submit & Setup Profile'}
-                </Button>
-              </form>
-            </CardContent>
-          </Card>
-
           <Card className="border-0 shadow-xl bg-[#0A2647] text-white rounded-xl overflow-hidden relative w-full">
             <div className="absolute top-0 right-0 w-32 h-32 bg-blue-500 opacity-20 rounded-full blur-3xl transform translate-x-10 -translate-y-10 pointer-events-none"></div>
             <CardContent className="p-6 relative z-10 w-full">
@@ -1038,7 +1006,8 @@ export default function App({ initialItems = [], handoffQuery = false }) {
         </div>
       </section>
 
-      <GrowthPartnerPricing onSubscribe={chooseCatalogPlan} onGuestRegistration={!email} initialItems={initialItems} />
+      <AchievementsCarousel />
+      <GrowthPartnerPricing channel="homepage" onSubscribe={chooseCatalogPlan} onGuestRegistration={!email} initialItems={initialItems} />
       <ViewUnlockModal
         open={viewOffer}
         tenderTitle={pendingTender?.title}

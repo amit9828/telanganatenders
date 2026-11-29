@@ -4,7 +4,7 @@ import { getDb } from '@/lib/db';
 import { resolveClientEmail } from '@/lib/staff-auth';
 import { createCashfreeOrder, paymentDestination } from '@/lib/payments';
 import { assertPurchasable, comboIncludesUdyam, orderAmount, unlimitedActive } from '@/lib/billing-access';
-import { pendingOrderDoc, paygBase, unlimitedBase, normalizeUnlimitedMonths, UNLIMITED_DURATIONS } from '@/lib/billing-schema';
+import { pendingOrderDoc, paygBase, unlimitedBase, acceptsCheckoutTerm, unlimitedTerms, trackingCharge } from '@/lib/billing-schema';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -40,10 +40,17 @@ export async function POST(request) {
       bidCount = Math.max(1, Math.floor(Number(body.bid_count) || 1));
       base += paygBase(check.item, bidCount);
     } else if (id === 'saas_unlimited') {
-      months = normalizeUnlimitedMonths(body.months);
-      const term = UNLIMITED_DURATIONS.find((row) => row.months === months);
+      const channel = body.pricing_channel === 'homepage' ? 'homepage' : 'dashboard';
+      if (!acceptsCheckoutTerm({ channel, planId: id, months: body.months })) {
+        return json({ error: 'That Unlimited duration is not available on this page.' }, 400);
+      }
+      months = Math.floor(Number(body.months));
+      const term = unlimitedTerms(channel).find((row) => row.months === months);
       names.push(`Unlimited (${term.label})`);
-      base += unlimitedBase(check.item, months);
+      base += unlimitedBase(check.item, months, channel);
+    } else if (String(id).startsWith('track_')) {
+      names.push(check.item.name);
+      base += trackingCharge(check.item);
     } else {
       names.push(check.item.name);
       base += Number(check.item.base_price) || 0;

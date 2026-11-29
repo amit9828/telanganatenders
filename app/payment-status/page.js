@@ -17,7 +17,7 @@ function safePath(value) {
 }
 
 function clearPendingCheckout() {
-  ['tt_pending_plan', 'tt_pending_bid_count', 'tt_pending_plans', 'tt_pending_tender', 'tt_pending_months']
+  ['tt_pending_plan', 'tt_pending_bid_count', 'tt_pending_plans', 'tt_pending_tender', 'tt_pending_months', 'tt_pending_pricing_channel']
     .forEach((key) => sessionStorage.removeItem(key));
 }
 

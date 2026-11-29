@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import GrowthPartnerPricing from '@/components/GrowthPartnerPricing';
-import { startCashfreeCheckout } from '@/components/BillingGate';
+import { rememberPricingChannel, startCashfreeCheckout } from '@/components/BillingGate';
 import { paygActive, trackingActive, unlimitedActive } from '@/lib/billing-access';
 
 const DISMISS_KEY = 'tt_pricing_promo_dismissed';
@@ -34,9 +34,11 @@ export default function PricingPromoModal({ user }) {
         </DialogHeader>
         <GrowthPartnerPricing
           cardsOnly
+          channel="dashboard"
           access={{ unlimitedActive: unlimitedActive(user), paygActive: paygActive(user) }}
           onSubscribe={(intent) => {
-            startCashfreeCheckout(intent).catch((err) => toast.error(err.message));
+            rememberPricingChannel('dashboard');
+            startCashfreeCheckout({ ...intent, pricingChannel: 'dashboard' }).catch((err) => toast.error(err.message));
           }}
         />
         <div className="flex justify-end">

@@ -21,8 +21,12 @@ import { findOrCreateDriveFolder, createDriveFolder, ensureEntityDriveFolder, is
 // bearer or the NextAuth session cookie, for task-ownership stamping/filtering on
 // bids and suggestion dispatches. See lib/staff-auth.js for the full contract.
 import { resolveActorRole, requireStaff, DESIGNATIONS, normalizeDesignation, isMdEmployee, matchDesignation, isGmActor, resolveStaffDesignation, resolveClientEmail } from '@/lib/staff-auth';
+import { buildDeleteAudit, canListDocTls } from '@/lib/bo-team';
 import { isMdSessionCookie, mdSessionValue } from '@/lib/desk-cookie';
 import { BID_NUMBER_FORMAT_MESSAGE, DUPLICATE_BID_MESSAGE, parseBidNumber } from '@/lib/bid-number';
+import { normalizeIsoDate } from '@/lib/doc-task-dates';
+import { hashPassword, isHashedPassword, verifyPassword } from '@/lib/password';
+import { isBoActor, isBoTl } from '@/lib/designations';
 
 function recordedPaymentAmount(payment) {
   const raw = payment?.amount ?? payment?.total_amount ?? payment?.order_amount;
@@ -47,6 +51,29 @@ async function leadershipCaller(request) {
     return { ok: true, actor: { role: 'MD', empId: null, email: null, name: 'Managing Director', designation: null, teamId: null } };
   }
   return { ok: false, actor };
+}
+
+async function optionalDeleteReason(request, searchParams) {
+  let reason = String(searchParams?.get?.('reason') || '').trim();
+  const type = String(request.headers.get('content-type') || '');
+  if (!reason && type.includes('application/json')) {
+    try {
+      const body = await request.clone().json();
+      reason = String(body?.reason || '').trim();
+    } catch { /* deletes often have no body */ }
+  }
+  return reason || null;
+}
+
+async function writeDeleteAudit(db, actor, { collection, target, reason }) {
+  const row = {
+    ...buildDeleteAudit(actor, reason),
+    collection: collection || null,
+    target: target ? String(target) : null,
+  };
+  await db.collection('delete_audit_log').insertOne(row).catch((err) => {
+    console.error('[delete-audit]', err?.message || err);
+  });
 }
 
 function isStaffActor(actor, leadOk) {
@@ -468,7 +495,8 @@ async function handleGET(request, { params }, attempt = 1) {
       const lead = await leadershipCaller(request);
       const sessionEmail = await resolveClientEmail(request);
       const requested = String(searchParams.get('email') || '').trim().toLowerCase();
-      const email = lead.ok ? (requested || sessionEmail) : sessionEmail;
+      const canReadClient = lead.ok || isBoActor(lead.actor);
+      const email = canReadClient ? (requested || sessionEmail) : sessionEmail;
       if (!email || !docId) return json({ error: 'Sign in required.' }, 401);
 
       const user = await db.collection('users').findOne(
@@ -786,7 +814,7 @@ async function handleGET(request, { params }, attempt = 1) {
     
     if (path === 'users/approved' || path === 'api/users/approved') {
       const browse = await leadershipCaller(request);
-      const staffBrowse = browse.ok || browse.actor?.role === 'EMPLOYEE' || Boolean(browse.actor?.empId);
+      const staffBrowse = browse.ok || isBoActor(browse.actor) || browse.actor?.role === 'EMPLOYEE' || Boolean(browse.actor?.empId);
       
       // 🚀 FIX 1: ఇక్కడ TL, Employee కి కూడా యాక్సెస్ ఇచ్చాం
       if (!staffBrowse) return json({ error: 'Only staff can view clients.' }, 403);
@@ -801,6 +829,37 @@ async function handleGET(request, { params }, attempt = 1) {
            : { password: 0, 'vault_docs.file_base64': 0, 'officer_queries.file_base64': 0 })
          .sort({ created_at: -1 })
          .toArray();
+      if (!directory && searchParams.get('crm') === '1') {
+        const emailKey = { $toLower: { $ifNull: ['$client_email', ''] } };
+        const asNumber = (field) => ({ $convert: { input: field, to: 'double', onError: 0, onNull: 0 } });
+        const [liveStats, lostStats] = await Promise.all([
+          jobsCol(db).aggregate([
+            { $match: { status: { $in: [JOB_STATUS.SUBMITTED, JOB_STATUS.WON] } } },
+            { $group: {
+              _id: emailKey,
+              participated: { $sum: 1 },
+              won: { $sum: { $cond: [{ $eq: ['$status', JOB_STATUS.WON] }, 1, 0] } },
+              revenue: { $sum: { $cond: [{ $eq: ['$status', JOB_STATUS.WON] }, asNumber('$l1_price'), 0] } },
+            } },
+          ]).toArray(),
+          db.collection('workflow_archive').aggregate([
+            { $match: { archive_reason: 'Lost' } },
+            { $group: { _id: emailKey, participated: { $sum: 1 } } },
+          ]).toArray(),
+        ]);
+        const live = new Map(liveStats.map((row) => [row._id, row]));
+        const lost = new Map(lostStats.map((row) => [row._id, row]));
+        for (const user of users) {
+          const key = String(user.email || '').toLowerCase();
+          const row = live.get(key);
+          user.crm_stats = {
+            approved_at: user.onboarding_completed_at || user.created_at || null,
+            participated: (row?.participated || 0) + (lost.get(key)?.participated || 0),
+            won: row?.won || 0,
+            revenue: row?.revenue || 0,
+          };
+        }
+      }
       console.log(`🔍 [users/approved] DB query took ${Date.now() - __t}ms | returned ${users.length} clients | TOTAL ${Date.now() - __reqStart}ms`);
       return json({ users });
     }
@@ -808,7 +867,7 @@ async function handleGET(request, { params }, attempt = 1) {
       const oid = asRequestObjectId(pathArray[1]);
       if (!oid) return json({ error: 'Invalid Request ID' }, 400);
       const actor = await resolveActorRole(request);
-      const canStaff = actor.role === 'MD' || isGmActor(actor);
+      const canStaff = actor.role === 'MD' || isGmActor(actor) || isBoActor(actor);
       const clientEmail = canStaff ? null : await resolveClientEmail(request);
       const doc = await db.collection('client_requests').findOne({ _id: oid });
       if (!doc) return documentError(request, { status: 404, code: 'REQUEST_NOT_FOUND', message: 'This request no longer exists.' });
@@ -826,7 +885,7 @@ async function handleGET(request, { params }, attempt = 1) {
     if (path === 'client-requests' || path === 'api/client-requests') {
       const email = String(searchParams.get('email') || '').trim().toLowerCase();
       const actor = await resolveActorRole(request);
-      const canStaffList = actor.role === 'MD' || isGmActor(actor);
+      const canStaffList = actor.role === 'MD' || isGmActor(actor) || isBoActor(actor);
       let query = {};
       if (email) {
         const clientEmail = await resolveClientEmail(request);
@@ -1001,6 +1060,20 @@ async function handleGET(request, { params }, attempt = 1) {
       const isMd = actor.role === 'MD';
       const isGm = isGmActor(actor);
       const isTl = matchDesignation(actor.designation) === DESIGNATIONS.DOC_TEAM_TL;
+      const isBoLead = isBoTl(actor);
+
+      if (searchParams.get('scope') === 'doc_tls') {
+        if (!canListDocTls(actor)) return json({ error: 'Not allowed to list Team Leads.' }, 403);
+        const rows = await db.collection('employees').find({
+          deleted: { $ne: true },
+          active: { $ne: false },
+          status: { $ne: 'Revoked' },
+        }, { projection: { emp_id: 1, name: 1, email: 1, designation: 1, role: 1 } }).sort({ name: 1 }).toArray();
+        const team = rows
+          .filter((emp) => resolveStaffDesignation(emp) === DESIGNATIONS.DOC_TEAM_TL)
+          .map((emp) => ({ emp_id: emp.emp_id, name: emp.name, email: emp.email, designation: DESIGNATIONS.DOC_TEAM_TL }));
+        return json({ team });
+      }
 
       let docs = [];
       if (isMd) {
@@ -1016,9 +1089,9 @@ async function handleGET(request, { params }, attempt = 1) {
         }, { projection: { password: 0 } }).sort({ created_at: -1 }).toArray();
         docs = all.filter((emp) => {
           const role = resolveStaffDesignation(emp);
-          return role === DESIGNATIONS.DOC_TEAM_TL || role === DESIGNATIONS.DOC_TEAM_MEMBER;
+          return role !== DESIGNATIONS.GM && !isMdEmployee(emp);
         });
-      } else if (isTl && actor.empId) {
+      } else if ((isTl || isBoLead) && actor.empId) {
         docs = await db.collection('employees').find({
           $or: [{ emp_id: actor.empId }, { team_id: actor.empId }],
           deleted: { $ne: true },
@@ -1115,7 +1188,8 @@ async function handleGET(request, { params }, attempt = 1) {
       const lead = await leadershipCaller(request);
       const sessionEmail = await resolveClientEmail(request);
       const requested = String(searchParams.get('email') || '').trim();
-      const ident = lead.ok && requested ? requested : sessionEmail;
+      const canReadClient = lead.ok || isBoActor(lead.actor);
+      const ident = canReadClient && requested ? requested : sessionEmail;
       if (!ident) return json({ error: 'Sign in required.' }, 401);
 
       const found = await findExistingClient(db, ident);
@@ -1360,29 +1434,58 @@ export async function PUT(request, { params }) {
           : await db.collection('employees').findOne({ emp_id: empId });
         if (!existing) return json({ error: 'Employee not found' }, 404);
 
+        const existingIsMd = isMdEmployee(existing);
+        const currentDesignation = resolveStaffDesignation(existing);
         const nextDesignation = body.designation
           ? normalizeDesignation(body.designation)
-          : existing.designation;
-        if (isGmActor(actor) && nextDesignation === DESIGNATIONS.GM) {
+          : currentDesignation;
+        if (isGmActor(actor) && (nextDesignation === DESIGNATIONS.GM || currentDesignation === DESIGNATIONS.GM || existingIsMd)) {
           return json({ error: 'GM can update TL and Member only.' }, 403);
         }
 
         const $set = { updated_at: new Date() };
-        if (body.name != null) $set.name = String(body.name).trim();
-        if (body.email != null) $set.email = String(body.email).trim().toLowerCase();
-        if (body.password != null && String(body.password).trim()) $set.password = String(body.password);
-        if (body.designation != null) {
-          $set.designation = nextDesignation;
-          $set.role = body.role || nextDesignation;
+        if (body.name != null) {
+          const name = String(body.name).trim();
+          if (!name) return json({ error: 'Name cannot be empty.' }, 400);
+          $set.name = name;
         }
-        if (nextDesignation === DESIGNATIONS.DOC_TEAM_TL) {
+        if (body.email != null) {
+          const email = String(body.email).trim().toLowerCase();
+          if (!email) return json({ error: 'Email cannot be empty.' }, 400);
+          if (email !== String(existing.email || '').toLowerCase()) {
+            const clash = await db.collection('employees').findOne({ email, deleted: { $ne: true }, _id: { $ne: existing._id } });
+            if (clash) return json({ error: 'Another staff login already uses this email.' }, 409);
+          }
+          $set.email = email;
+        }
+        if (body.password != null && String(body.password).trim()) $set.password = hashPassword(String(body.password));
+        if (body.designation != null && !existingIsMd) {
+          $set.designation = nextDesignation;
+          $set.role = 'EMPLOYEE';
+        }
+        if (nextDesignation === DESIGNATIONS.DOC_TEAM_TL || nextDesignation === DESIGNATIONS.BO_TL) {
           $set.team_id = existing.emp_id;
+        } else if (nextDesignation === DESIGNATIONS.DOC_TEAM_MEMBER || nextDesignation === DESIGNATIONS.BO_MEMBER) {
+          const designationChanged = nextDesignation !== currentDesignation;
+          if (body.team_id != null || designationChanged) {
+            const teamId = String(body.team_id ?? existing.team_id ?? '').trim();
+            const leadDesignation = nextDesignation === DESIGNATIONS.BO_MEMBER ? DESIGNATIONS.BO_TL : DESIGNATIONS.DOC_TEAM_TL;
+            const lead = teamId
+              ? await db.collection('employees').findOne({ emp_id: teamId, deleted: { $ne: true }, active: { $ne: false } })
+              : null;
+            if (!lead || resolveStaffDesignation(lead) !== leadDesignation) {
+              return json({ error: leadDesignation === DESIGNATIONS.BO_TL
+                ? 'Pick a BO Team Lead for this BO Member.'
+                : 'Pick a Doc Team TL for this Member.' }, 400);
+            }
+            $set.team_id = teamId;
+          }
         } else if (body.team_id != null) {
           $set.team_id = String(body.team_id).trim() || null;
         }
 
         await db.collection('employees').updateOne({ _id: existing._id }, { $set });
-        const updated = await db.collection('employees').findOne({ _id: existing._id });
+        const updated = await db.collection('employees').findOne({ _id: existing._id }, { projection: { password: 0 } });
         return json({ success: true, employee: updated });
      }
 
@@ -1689,10 +1792,15 @@ export async function DELETE(request, { params }) {
     const path = pathArray.join('/');
     const { searchParams } = new URL(request.url);
     const db = await getDb();
+    const lead = await leadershipCaller(request);
+    const actor = lead.actor?.role ? lead.actor : await resolveActorRole(request);
+    const deleteReason = await optionalDeleteReason(request, searchParams);
+    const isTicketDelete = path === 'tickets' || path === 'api/tickets';
+    if (!isTicketDelete && actor?.role !== 'MD') {
+      return json({ error: 'Only MD can delete.' }, 403);
+    }
 
     if (path === 'users' || path === 'api/users') {
-       const lead = await leadershipCaller(request);
-       if (!lead.ok) return json({ error: 'Sign in required.' }, 401);
        const email = searchParams.get('email');
        if (!email) return json({ error: 'Missing Client Email' }, 400);
 
@@ -1722,6 +1830,7 @@ export async function DELETE(request, { params }) {
        if (ownedJobs.length) {
          await db.collection('workflow_jobs').deleteMany({ _id: { $in: ownedJobs.map((job) => job._id) } });
        }
+       await writeDeleteAudit(db, actor, { collection: 'users', target: targetEmail, reason: deleteReason });
 
        return json({ success: true, message: 'Client and all associated data permanently wiped out.' });
     }
@@ -1736,6 +1845,7 @@ export async function DELETE(request, { params }) {
        // with an unhandled 500 instead of a clean validation error.
        if (!ObjectId.isValid(id)) return json({ error: 'Invalid ID' }, 400);
        await db.collection('guest_queries').deleteOne({ _id: new ObjectId(id) });
+       await writeDeleteAudit(db, actor, { collection: 'guest_queries', target: id, reason: deleteReason });
        return json({ success: true, message: 'Query resolved and deleted' });
     }
 
@@ -1752,7 +1862,10 @@ export async function DELETE(request, { params }) {
       if (!result || result.deletedCount === 0) result = await collection.deleteOne({ _id: id });
       if (!result || result.deletedCount === 0) result = await collection.deleteOne({ id: id });
 
-      if (result && result.deletedCount > 0) return json({ success: true, message: 'Tender deleted successfully' });
+      if (result && result.deletedCount > 0) {
+        await writeDeleteAudit(db, actor, { collection: 'tenders', target: id, reason: deleteReason });
+        return json({ success: true, message: 'Tender deleted successfully' });
+      }
       else return json({ error: 'Tender not found in database' }, 404);
     }
 
@@ -1769,27 +1882,38 @@ export async function DELETE(request, { params }) {
       if (!result || result.deletedCount === 0) result = await collection.deleteOne({ _id: id });
       if (!result || result.deletedCount === 0) result = await collection.deleteOne({ id: id });
 
-      if (result && result.deletedCount > 0) return json({ success: true, message: 'Bid tracking removed' });
+      if (result && result.deletedCount > 0) {
+        await writeDeleteAudit(db, actor, { collection: 'bids', target: id, reason: deleteReason });
+        return json({ success: true, message: 'Bid tracking removed' });
+      }
       else return json({ error: 'Bid not found' }, 404);
     }
 
     if (path === 'tickets' || path === 'api/tickets') {
-      const lead = await leadershipCaller(request);
-      if (!lead.ok) return json({ error: 'Sign in required.' }, 401);
       const id = searchParams.get('id');
       if (!id) return json({ error: 'Missing Ticket ID' }, 400);
-      let result = null;
-      if (ObjectId.isValid(id)) result = await db.collection('tickets').deleteOne({ _id: new ObjectId(id) });
-      if (!result || result.deletedCount === 0) result = await db.collection('tickets').deleteOne({ _id: id });
-      if (result && result.deletedCount > 0) return json({ success: true, message: 'Ticket deleted' });
+      const ticketFilter = ObjectId.isValid(id) ? { _id: new ObjectId(id) } : { _id: id };
+      const ticket = await db.collection('tickets').findOne(ticketFilter);
+      if (!ticket) return json({ error: 'Ticket not found' }, 404);
+      if (actor?.role !== 'MD') {
+        const sessionEmail = String(await resolveClientEmail(request) || '').trim().toLowerCase();
+        if (!sessionEmail || sessionEmail !== String(ticket.client_email || '').toLowerCase()) {
+          return json({ error: 'Only MD can delete.' }, 403);
+        }
+      }
+      const result = await db.collection('tickets').deleteOne(ticketFilter);
+      if (result.deletedCount > 0) {
+        await writeDeleteAudit(db, actor?.role === 'MD' ? actor : { email: ticket.client_email, name: 'client' }, {
+          collection: 'tickets',
+          target: id,
+          reason: deleteReason,
+        });
+        return json({ success: true, message: 'Ticket deleted' });
+      }
       return json({ error: 'Ticket not found' }, 404);
     }
 
     if (path === 'employees' || path === 'api/employees') {
-      const actor = await resolveActorRole(request);
-      if (actor.role !== 'MD') {
-        return json({ error: 'Only MD can delete employees.' }, 403);
-      }
       const id = searchParams.get('id');
       if (!id) return json({ error: 'Missing Employee ID' }, 400);
       const filter = ObjectId.isValid(id)
@@ -1801,9 +1925,11 @@ export async function DELETE(request, { params }) {
           active: false,
           deleted_at: new Date(),
           deleted_by: actor.email || actor.empId || 'MD',
+          delete_reason: deleteReason,
         },
       });
       if (!result.matchedCount) return json({ error: 'Employee not found' }, 404);
+      await writeDeleteAudit(db, actor, { collection: 'employees', target: id, reason: deleteReason });
       return json({ success: true, message: 'Employee login revoked.' });
     }
 
@@ -1814,16 +1940,16 @@ export async function DELETE(request, { params }) {
        if (!id) return json({ error: 'Missing Transaction ID' }, 400);
        if (!ObjectId.isValid(id)) return json({ error: 'Invalid Transaction ID' }, 400);
        await db.collection('finance_ledger').deleteOne({ _id: new ObjectId(id) });
+       await writeDeleteAudit(db, actor, { collection: 'finance_ledger', target: id, reason: deleteReason });
        return json({ success: true, message: 'Transaction Deleted' });
     }
 
     if (path === 'client-requests' || path === 'api/client-requests') {
-       const actor = await resolveActorRole(request);
-       if (!isGmActor(actor)) return json({ error: 'Only GM can delete bid support requests.' }, 403);
        const id = searchParams.get('id');
        if (!id) return json({ error: 'Missing Request ID' }, 400);
        if (!ObjectId.isValid(id)) return json({ error: 'Invalid Request ID' }, 400);
        await db.collection('client_requests').deleteOne({ _id: new ObjectId(id) });
+       await writeDeleteAudit(db, actor, { collection: 'client_requests', target: id, reason: deleteReason });
        return json({ success: true, message: 'Request Deleted Permanently' });
     }
 
@@ -1834,18 +1960,18 @@ export async function DELETE(request, { params }) {
        if (!id) return json({ error: 'Missing Dispatch ID' }, 400);
        if (!ObjectId.isValid(id)) return json({ error: 'Invalid Dispatch ID' }, 400);
        await db.collection('dispatches').deleteOne({ _id: new ObjectId(id) });
+       await writeDeleteAudit(db, actor, { collection: 'dispatches', target: id, reason: deleteReason });
        return json({ success: true, message: 'Dispatch Task Deleted' });
     }
 
     if (path === 'payments/requests' || path === 'api/payments/requests') {
-       const lead = await leadershipCaller(request);
-       if (!lead.ok) return json({ error: 'Sign in required.' }, 401);
        const id = searchParams.get('id');
        if (!id) return json({ error: 'Missing Request ID' }, 400);
        await db.collection('users').updateOne(
            { "pending_payments.id": id },
            { $pull: { pending_payments: { id: id } } }
        );
+       await writeDeleteAudit(db, actor, { collection: 'pending_payments', target: id, reason: deleteReason });
        return json({ success: true, message: 'Payment Request Cancelled' });
     }
 
@@ -2056,16 +2182,22 @@ export async function POST(request, { params }) {
       }
 
       const identifier = cleanEmail.toLowerCase();
-      const mdEmployee = await db.collection('employees').findOne({
+      const mdCandidates = identifier && cleanPassword ? await db.collection('employees').find({
         $or: [
           { email: identifier },
           { emp_id: new RegExp(`^${cleanEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
         ],
-        password: cleanPassword,
         deleted: { $ne: true },
         active: { $ne: false },
-      });
-      if (mdEmployee && isMdEmployee(mdEmployee)) {
+      }).limit(10).toArray() : [];
+      const mdEmployee = mdCandidates.find((emp) => isMdEmployee(emp) && verifyPassword(emp.password, cleanPassword));
+      if (mdEmployee) {
+        if (!isHashedPassword(mdEmployee.password)) {
+          await db.collection('employees').updateOne(
+            { _id: mdEmployee._id },
+            { $set: { password: hashPassword(cleanPassword) } },
+          ).catch((err) => console.warn('[system/verify] password upgrade failed:', err?.message || err));
+        }
         return mdDeskResponse();
       }
 
@@ -2079,7 +2211,7 @@ export async function POST(request, { params }) {
       const rawBid = String(body.bid_no || '').trim();
       const title = String(body.title || '').trim();
       const department = String(body.department || '').trim();
-      const lastDate = body.last_date || '';
+      const lastDate = normalizeIsoDate(body.last_date);
       if (!rawBid || !title || !department || !lastDate) {
         return json({ error: 'Bid number, title, department, and last date are required.' }, 400);
       }
@@ -2251,7 +2383,8 @@ export async function POST(request, { params }) {
             status: status || 'pending', 
             onboarding_complete: true,
             account_kind: 'client',
-            profile_score: 100 
+            profile_score: 100,
+            ...(existingProfile.onboarding_completed_at ? {} : { onboarding_completed_at: new Date() }),
           } 
         }
       );
@@ -2491,36 +2624,47 @@ export async function POST(request, { params }) {
     if (path === 'employees' || path === 'api/employees') {
         const actor = await resolveActorRole(request);
         if (!actor.role) return json({ error: 'Please sign in.' }, 401);
-        const designation = normalizeDesignation(body.designation || body.role);
-        if (actor.role === 'EMPLOYEE' && actor.designation === DESIGNATIONS.DOC_TEAM_MEMBER) {
-          return json({ error: 'Employees cannot create staff logins.' }, 403);
+        if (actor.role !== 'MD' && !isGmActor(actor)) {
+          return json({ error: 'Only MD or GM can create staff logins.' }, 403);
         }
-        if (actor.designation === DESIGNATIONS.DOC_TEAM_TL) {
-          return json({ error: 'Team Leads cannot create staff logins.' }, 403);
-        }
+        const designation = matchDesignation(body.designation || body.role);
+        if (!designation) return json({ error: 'Pick a valid designation.' }, 400);
         if (isGmActor(actor) && designation === DESIGNATIONS.GM) {
-          return json({ error: 'GM can create TL and Member only.' }, 403);
+          return json({ error: 'GM cannot create another GM.' }, 403);
         }
+        const name = String(body.name || '').trim();
+        const email = String(body.email || '').trim().toLowerCase();
+        const password = String(body.password || '');
+        if (!name || !email || !password.trim()) {
+          return json({ error: 'Name, email and password are required.' }, 400);
+        }
+        const emailClash = await db.collection('employees').findOne({ email, deleted: { $ne: true } });
+        if (emailClash) return json({ error: 'A staff login with this email already exists.' }, 409);
 
         let teamId = null;
-        if (designation === DESIGNATIONS.DOC_TEAM_MEMBER) {
+        if (designation === DESIGNATIONS.DOC_TEAM_MEMBER || designation === DESIGNATIONS.BO_MEMBER) {
           teamId = String(body.team_id || '').trim();
+          const leadDesignation = designation === DESIGNATIONS.BO_MEMBER
+            ? DESIGNATIONS.BO_TL
+            : DESIGNATIONS.DOC_TEAM_TL;
           if (!teamId) return json({ error: 'Members must belong to a Team Lead (team_id).' }, 400);
-          const tl = await db.collection('employees').findOne({ emp_id: teamId });
-          if (!tl || normalizeDesignation(tl.designation) !== DESIGNATIONS.DOC_TEAM_TL) {
-            return json({ error: 'team_id must be a Doc Team TL emp_id.' }, 400);
+          const tl = await db.collection('employees').findOne({ emp_id: teamId, deleted: { $ne: true }, active: { $ne: false } });
+          if (!tl || resolveStaffDesignation(tl) !== leadDesignation) {
+            return json({ error: designation === DESIGNATIONS.BO_MEMBER
+              ? 'team_id must be a BO Team Lead emp_id.'
+              : 'team_id must be a Doc Team TL emp_id.' }, 400);
           }
         }
 
         await ensureUniqueEmpIds(db);
         const newEmpId = await allocateEmpId(db);
-        if (designation === DESIGNATIONS.DOC_TEAM_TL) teamId = newEmpId;
+        if (designation === DESIGNATIONS.DOC_TEAM_TL || designation === DESIGNATIONS.BO_TL) teamId = newEmpId;
 
         const newEmployee = {
             emp_id: newEmpId,
-            name: body.name,
-            email: body.email.toLowerCase(),
-            password: body.password,
+            name,
+            email,
+            password: hashPassword(password),
             role: 'EMPLOYEE',
             designation,
             team_id: teamId,
@@ -2529,7 +2673,7 @@ export async function POST(request, { params }) {
         };
         const result = await db.collection('employees').insertOne(newEmployee);
         try {
-          const folder = await createDriveFolder({ folderName: `${newEmpId} - ${body.name || designation}` });
+          const folder = await createDriveFolder({ folderName: `${newEmpId} - ${name || designation}` });
           await db.collection('employees').updateOne(
             { _id: result.insertedId },
             { $set: { drive_folder_id: folder.folderId, drive_folder_link: folder.folderLink } }

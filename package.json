@@ -16,7 +16,8 @@
         "billing:lock": "node scripts/billing-live-lock.js",
         "gem:fixtures": "node scripts/prepare-gem-fixtures.js",
         "gem:rules": "node scripts/extract-rules-step2.js",
-        "gem:llm-poc": "node scripts/test-llm-pipeline-step3.js"
+        "gem:llm-poc": "node scripts/test-llm-pipeline-step3.js",
+        "test": "node --test ./tests/*.mjs"
     },
     "dependencies": {
         "@aws-sdk/client-s3": "^3.1121.0",
