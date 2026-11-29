@@ -19,6 +19,11 @@ import {
   canResolveBoQuery,
   canListDocTls,
   groupBoQuotations,
+  actionStatusOk,
+  docsCompleteError,
+  submitTenderError,
+  selfClaimPatch,
+  MIN_PREP_FILES,
 } from '../lib/bo-team.js';
 import { canEnterDesk, deskOf } from '../lib/desk-of.js';
 import { impersonationAllows } from '../lib/desk-cookie.js';
@@ -263,6 +268,45 @@ test('BO quotation buckets split by waiting stage without dropping a job', () =>
   assert.deepEqual(groups.gm.map((j) => j._id), ['4']);
   const total = groups.review.length + groups.awaitingClient.length + groups.revisedQuote.length + groups.gm.length;
   assert.equal(total, jobs.length);
+});
+
+test('Doc TL Do it myself moves TL_ASSIGN to MAKER_PREP, never straight to MD_SUBMIT', () => {
+  assert.equal(nextStatusFor('self_assign', { status: 'TL_ASSIGN' }), 'MAKER_PREP');
+  assert.equal(actionStatusOk('self_assign', { status: 'TL_ASSIGN' }), true);
+  assert.equal(actionStatusOk('docs_complete', { status: 'TL_ASSIGN' }), false);
+  assert.ok(docsCompleteError({ status: 'TL_ASSIGN', prep_files: [{}, {}] }, 'TL1'));
+});
+
+test('docs_complete needs the prepared bid documents before MD_SUBMIT', () => {
+  const pdf = (slot) => ({ slot, name: `${slot}.pdf` });
+  const self = { status: 'MAKER_PREP', self_assigned: true, assigned_emp_id: 'TL1' };
+  assert.equal(MIN_PREP_FILES, 2);
+  assert.match(docsCompleteError({ ...self, prep_files: [] }, 'TL1'), /Upload bid documents/);
+  assert.match(docsCompleteError({ ...self, prep_files: [pdf('a')] }, 'TL1'), /Upload bid documents/);
+  assert.match(docsCompleteError({ ...self, prep_files: [pdf('a'), pdf('b')], bounced_slots: ['a'] }, 'TL1'), /bounced/);
+  assert.ok(docsCompleteError({ ...self, prep_files: [pdf('a'), pdf('b')] }, 'TL2'));
+  assert.equal(docsCompleteError({ ...self, prep_files: [pdf('a'), pdf('b')] }, 'TL1'), null);
+  assert.match(docsCompleteError({ status: 'TL_QC', prep_files: [] }, 'TL1'), /Upload bid documents/);
+  assert.equal(docsCompleteError({ status: 'TL_QC', prep_files: [pdf('a'), pdf('b')] }, 'TL1'), null);
+});
+
+test('BO TL Do it myself on submission stays at MD_SUBMIT and still needs submit + receipt', () => {
+  const claim = selfClaimPatch({ empId: 'BOTL1', name: 'Lead' }, 'bo_submitter');
+  assert.equal('status' in claim, false);
+  assert.equal(claim.bo_submitter.emp_id, 'BOTL1');
+  assert.equal(claim.bo_submitter.self, true);
+  const sowClaim = selfClaimPatch({ empId: 'BOTL1' }, 'bo_sow_assignee');
+  assert.equal('status' in sowClaim, false);
+
+  const ready = { status: 'MD_SUBMIT', bo_team_id: 'BOTL1' };
+  assert.match(submitTenderError(ready), /Do it myself/);
+  const claimed = { ...ready, ...claim };
+  assert.equal(submitTenderError(claimed), null);
+  assert.equal(nextStatusFor('submit_tender', claimed), 'AWAITING_RECEIPT');
+  assert.equal(actionStatusOk('confirm_receipt', claimed), false);
+  assert.equal(actionStatusOk('confirm_receipt', { ...claimed, status: 'AWAITING_RECEIPT' }), true);
+  assert.equal(nextStatusFor('confirm_receipt', {}), 'SUBMITTED');
+  assert.ok(submitTenderError({ ...claimed, status: 'AWAITING_RECEIPT' }));
 });
 
 test('staff passwords are hashed and legacy plain text still verifies', () => {
