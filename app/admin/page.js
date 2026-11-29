@@ -29,6 +29,8 @@ import { BID_NUMBER_FORMAT_MESSAGE, DUPLICATE_BID_MESSAGE, bidNumberError } from
 import { liveTendersOnly } from '@/lib/tender-sort';
 import { currentHandler, jobDeadline } from '@/lib/tender-deadline';
 import { workflowFetch, fetchWorkflowQueue, openWorkflowFile } from '@/components/workflow/api';
+import BoQueriesBoard from '@/components/workflow/BoQueriesBoard';
+import BoSubmittedBoard from '@/components/workflow/BoSubmittedBoard';
 import TenderPager, { pageSlice } from '@/components/workflow/TenderPager';
 import {
   applyJobToBoard,
@@ -58,6 +60,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from 'sonner';
+import { askDeleteReason, withDeleteReason } from '@/lib/delete-reason';
 import {
   ShieldCheck, LogOut, Upload, FileText, Users, IndianRupee, Trash2, Plus, PlusCircle,
   Image as ImageIcon, Lock, MessageSquare, Send, TrendingDown, Clock, UserCheck, 
@@ -167,9 +170,40 @@ function splitClientsByPlan(clients, now = new Date()) {
 
 const ADMIN_TABS = [
   'reports', 'finance', 'clients', 'copilot-desk', 'bid-report',
-  'team-activity', 'internal', 'submitted', 'archive', 'publisher', 'team', 'alerts',
+  'team-activity', 'internal', 'submitted', 'archive', 'bo-audit', 'publisher', 'team', 'alerts',
   'client-queries', 'chat', 'tickets', 'pricing', 'leads', 'settings', 'operations', 'live-scraped',
 ];
+
+function MdBoAudit() {
+  const [queries, setQueries] = useState([]);
+  const [quotes, setQuotes] = useState([]);
+  const [submitted, setSubmitted] = useState([]);
+  useEffect(() => {
+    fetchWorkflowQueue('bo_queries').then((data) => setQueries(data.jobs || [])).catch(() => {});
+    fetchWorkflowQueue('quotation').then((data) => setQuotes(data.jobs || [])).catch(() => {});
+    fetchWorkflowQueue('bo_submitted').then((data) => setSubmitted(data.jobs || [])).catch(() => {});
+  }, []);
+  return (
+    <div className="space-y-8">
+      <BoQueriesBoard jobs={queries} readOnly />
+      <div className="space-y-2">
+        <h3 className="font-bold text-[#0A2647]">Quotation decisions</h3>
+        {quotes.length === 0 && <p className="text-sm text-slate-400">No quotations in review.</p>}
+        {quotes.map((job) => (
+          <div key={job._id} className="rounded-lg border border-slate-200 p-3 text-sm">
+            <p className="font-bold text-[#0A2647]">{job.bid_no || job.title}</p>
+            <p className="text-xs text-slate-500">{job.status} · {job.quotation_branch || 'pending'} · cycle {job.quotation_cycle || 1}</p>
+            {job.gm_quote_decision?.decision && (
+              <p className="text-xs">GM {job.gm_quote_decision.decision}{job.gm_quote_decision.remarks ? `: ${job.gm_quote_decision.remarks}` : ''}</p>
+            )}
+            {job.client_quote_decision?.decision && <p className="text-xs">Client {job.client_quote_decision.decision}</p>}
+          </div>
+        ))}
+      </div>
+      <BoSubmittedBoard jobs={submitted} readOnly />
+    </div>
+  );
+}
 
 export default function AdminPage() {
   const deskRole = useServerDeskRole();
@@ -574,8 +608,9 @@ export default function AdminPage() {
   };
 
   const remove = async (id) => {
-    if (!confirm('Delete this tender permanently?')) return;
-    await fetch(`/api/tenders/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+    const reason = askDeleteReason('Delete this tender permanently?');
+    if (reason === null) return;
+    await fetch(withDeleteReason(`/api/tenders/${id}`, reason), { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
     toast.success('Deleted'); refresh();
   };
 
@@ -605,9 +640,10 @@ export default function AdminPage() {
   };
 
   const deleteClientPermanently = async (email) => {
-    if (!confirm("🚨 WARNING: Are you sure you want to PERMANENTLY delete this client and ALL their associated data? This action CANNOT be undone.")) return;
+    const reason = askDeleteReason("🚨 WARNING: Are you sure you want to PERMANENTLY delete this client and ALL their associated data? This action CANNOT be undone.");
+    if (reason === null) return;
     try {
-      const res = await fetch(`/api/users?email=${encodeURIComponent(email)}`, { 
+      const res = await fetch(withDeleteReason(`/api/users?email=${encodeURIComponent(email)}`, reason), { 
          method: 'DELETE', 
          headers: { Authorization: `Bearer ${token}` } 
       });
@@ -684,8 +720,10 @@ export default function AdminPage() {
   };
 
   const resolveGuestQuery = async (id) => {
+      const reason = askDeleteReason('Mark this guest query resolved and remove it?');
+      if (reason === null) return;
       try {
-          await fetch(`/api/guest-queries?id=${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+          await fetch(withDeleteReason(`/api/guest-queries?id=${id}`, reason), { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
           toast.success("Guest query marked as resolved and removed!");
           refresh();
       } catch (e) { toast.error("Error updating query."); }
@@ -704,9 +742,10 @@ export default function AdminPage() {
   };
 
   const deleteTicket = async (ticket_id) => {
-    if(!confirm("Permanently delete this helpdesk conversation?")) return;
+    const reason = askDeleteReason("Permanently delete this helpdesk conversation?");
+    if (reason === null) return;
     try {
-       const res = await fetch(`/api/tickets?id=${ticket_id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+       const res = await fetch(withDeleteReason(`/api/tickets?id=${ticket_id}`, reason), { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
        if(res.ok) { toast.success("Ticket deleted"); refresh(); } else toast.error("Failed to delete");
     } catch(e) { toast.error("Network error"); }
   };
@@ -793,9 +832,10 @@ export default function AdminPage() {
   };
 
   const deleteDispatch = async (id) => {
-     if(!confirm("Permanently delete this task?")) return;
+     const reason = askDeleteReason("Permanently delete this task?");
+     if (reason === null) return;
      setDispatches(prev => prev.filter(d => d._id !== id));
-     await fetch(`/api/dispatches?id=${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+     await fetch(withDeleteReason(`/api/dispatches?id=${id}`, reason), { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
      toast.success("Deleted permanently.");
   };
   const handleCloseQuery = async (queryId, clientEmail) => {
@@ -873,9 +913,10 @@ export default function AdminPage() {
   };
 
   const handleDeleteLedger = async (id) => {
-      if(!confirm("Permanently delete this ledger entry?")) return;
+      const reason = askDeleteReason("Permanently delete this ledger entry?");
+      if (reason === null) return;
       setLedgerTxns(prev => prev.filter(t => t._id !== id)); 
-      await fetch(`/api/finance/ledger?id=${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+      await fetch(withDeleteReason(`/api/finance/ledger?id=${id}`, reason), { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
       toast.success("Entry Deleted"); refresh();
   };
 
@@ -928,9 +969,10 @@ export default function AdminPage() {
   };
 
   const handleCancelPayment = async (reqId) => {
-      if(!confirm("Are you sure you want to cancel this payment link?")) return;
+      const reason = askDeleteReason("Are you sure you want to cancel this payment link?");
+      if (reason === null) return;
       try {
-          const res = await fetch(`/api/payments/requests?id=${reqId}`, { 
+          const res = await fetch(withDeleteReason(`/api/payments/requests?id=${reqId}`, reason), { 
               method: 'DELETE', headers: { Authorization: `Bearer ${token}` } 
           });
           if(res.ok) {
@@ -960,9 +1002,10 @@ export default function AdminPage() {
   };
 
   const handleRevokeEmployee = async (id) => {
-    if(!confirm("Are you sure you want to permanently delete this employee account?")) return;
+    const reason = askDeleteReason("Are you sure you want to permanently delete this employee account?");
+    if (reason === null) return;
     try {
-      const res = await fetch(`/api/employees?id=${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+      const res = await fetch(withDeleteReason(`/api/employees?id=${id}`, reason), { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
       if(res.ok) { toast.success("Employee removed successfully"); refresh(); } else toast.error("Failed to remove employee");
     } catch(err) { toast.error("Network error"); }
   };
@@ -1010,6 +1053,7 @@ export default function AdminPage() {
       { value: 'internal', label: 'Internal Board', icon: ClipboardList, color: 'blue' },
       { value: 'submitted', label: 'Submitted Board', icon: FileText, color: 'emerald' },
       { value: 'archive', label: 'Archive', icon: Archive, color: 'slate' },
+      { value: 'bo-audit', label: 'BO Audit', icon: ClipboardList, color: 'amber' },
     ] },
     { id: 'publishing', label: 'Live Tenders', items: [
       { value: 'publisher', label: 'Live Tenders', icon: FileText, color: 'navy' },
@@ -1505,6 +1549,9 @@ export default function AdminPage() {
             <SubmittedTrackingBoard jobs={wfSubmitted} onPatchJob={patchJob} onRemoveJob={removeJob} onArchiveJob={archiveJob} canDelete />
             <WinningBidsBoard jobs={wfWinning} showClientName />
           </TabsContent>
+          <TabsContent value="bo-audit" className="mt-4">
+            <MdBoAudit />
+          </TabsContent>
           <TabsContent value="archive" className="mt-4">
             <ArchiveBoard jobs={wfArchive} canDelete onRemoveJob={removeJob} />
           </TabsContent>
@@ -1728,9 +1775,10 @@ export default function AdminPage() {
                                 className="h-7 text-[10px]"
                                 onClick={async () => {
                                   const name = job.bid_no || job.title || 'this card';
-                                  if (!window.confirm(`Delete ${name}? It is removed from every board. This cannot be undone.`)) return;
+                                  const reason = askDeleteReason(`Delete ${name}? It is removed from every board. This cannot be undone.`);
+                                  if (reason === null) return;
                                   try {
-                                    await workflowFetch(`/api/workflow/jobs/${job._id}`, { method: 'DELETE' });
+                                    await workflowFetch(withDeleteReason(`/api/workflow/jobs/${job._id}`, reason), { method: 'DELETE' });
                                     toast.success('Card deleted.');
                                     removeJob(job._id);
                                   } catch (err) {

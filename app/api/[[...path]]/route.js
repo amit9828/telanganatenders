@@ -21,6 +21,7 @@ import { findOrCreateDriveFolder, createDriveFolder, ensureEntityDriveFolder, is
 // bearer or the NextAuth session cookie, for task-ownership stamping/filtering on
 // bids and suggestion dispatches. See lib/staff-auth.js for the full contract.
 import { resolveActorRole, requireStaff, DESIGNATIONS, normalizeDesignation, isMdEmployee, matchDesignation, isGmActor, resolveStaffDesignation, resolveClientEmail } from '@/lib/staff-auth';
+import { buildDeleteAudit } from '@/lib/bo-team';
 import { isMdSessionCookie, mdSessionValue } from '@/lib/desk-cookie';
 import { BID_NUMBER_FORMAT_MESSAGE, DUPLICATE_BID_MESSAGE, parseBidNumber } from '@/lib/bid-number';
 import { normalizeIsoDate } from '@/lib/doc-task-dates';
@@ -48,6 +49,29 @@ async function leadershipCaller(request) {
     return { ok: true, actor: { role: 'MD', empId: null, email: null, name: 'Managing Director', designation: null, teamId: null } };
   }
   return { ok: false, actor };
+}
+
+async function optionalDeleteReason(request, searchParams) {
+  let reason = String(searchParams?.get?.('reason') || '').trim();
+  const type = String(request.headers.get('content-type') || '');
+  if (!reason && type.includes('application/json')) {
+    try {
+      const body = await request.clone().json();
+      reason = String(body?.reason || '').trim();
+    } catch { /* deletes often have no body */ }
+  }
+  return reason || null;
+}
+
+async function writeDeleteAudit(db, actor, { collection, target, reason }) {
+  const row = {
+    ...buildDeleteAudit(actor, reason),
+    collection: collection || null,
+    target: target ? String(target) : null,
+  };
+  await db.collection('delete_audit_log').insertOne(row).catch((err) => {
+    console.error('[delete-audit]', err?.message || err);
+  });
 }
 
 function isStaffActor(actor, leadOk) {
@@ -1721,10 +1745,15 @@ export async function DELETE(request, { params }) {
     const path = pathArray.join('/');
     const { searchParams } = new URL(request.url);
     const db = await getDb();
+    const lead = await leadershipCaller(request);
+    const actor = lead.actor?.role ? lead.actor : await resolveActorRole(request);
+    const deleteReason = await optionalDeleteReason(request, searchParams);
+    const isTicketDelete = path === 'tickets' || path === 'api/tickets';
+    if (!isTicketDelete && actor?.role !== 'MD') {
+      return json({ error: 'Only MD can delete.' }, 403);
+    }
 
     if (path === 'users' || path === 'api/users') {
-       const lead = await leadershipCaller(request);
-       if (!lead.ok) return json({ error: 'Sign in required.' }, 401);
        const email = searchParams.get('email');
        if (!email) return json({ error: 'Missing Client Email' }, 400);
 
@@ -1754,6 +1783,7 @@ export async function DELETE(request, { params }) {
        if (ownedJobs.length) {
          await db.collection('workflow_jobs').deleteMany({ _id: { $in: ownedJobs.map((job) => job._id) } });
        }
+       await writeDeleteAudit(db, actor, { collection: 'users', target: targetEmail, reason: deleteReason });
 
        return json({ success: true, message: 'Client and all associated data permanently wiped out.' });
     }
@@ -1768,6 +1798,7 @@ export async function DELETE(request, { params }) {
        // with an unhandled 500 instead of a clean validation error.
        if (!ObjectId.isValid(id)) return json({ error: 'Invalid ID' }, 400);
        await db.collection('guest_queries').deleteOne({ _id: new ObjectId(id) });
+       await writeDeleteAudit(db, actor, { collection: 'guest_queries', target: id, reason: deleteReason });
        return json({ success: true, message: 'Query resolved and deleted' });
     }
 
@@ -1784,7 +1815,10 @@ export async function DELETE(request, { params }) {
       if (!result || result.deletedCount === 0) result = await collection.deleteOne({ _id: id });
       if (!result || result.deletedCount === 0) result = await collection.deleteOne({ id: id });
 
-      if (result && result.deletedCount > 0) return json({ success: true, message: 'Tender deleted successfully' });
+      if (result && result.deletedCount > 0) {
+        await writeDeleteAudit(db, actor, { collection: 'tenders', target: id, reason: deleteReason });
+        return json({ success: true, message: 'Tender deleted successfully' });
+      }
       else return json({ error: 'Tender not found in database' }, 404);
     }
 
@@ -1801,27 +1835,38 @@ export async function DELETE(request, { params }) {
       if (!result || result.deletedCount === 0) result = await collection.deleteOne({ _id: id });
       if (!result || result.deletedCount === 0) result = await collection.deleteOne({ id: id });
 
-      if (result && result.deletedCount > 0) return json({ success: true, message: 'Bid tracking removed' });
+      if (result && result.deletedCount > 0) {
+        await writeDeleteAudit(db, actor, { collection: 'bids', target: id, reason: deleteReason });
+        return json({ success: true, message: 'Bid tracking removed' });
+      }
       else return json({ error: 'Bid not found' }, 404);
     }
 
     if (path === 'tickets' || path === 'api/tickets') {
-      const lead = await leadershipCaller(request);
-      if (!lead.ok) return json({ error: 'Sign in required.' }, 401);
       const id = searchParams.get('id');
       if (!id) return json({ error: 'Missing Ticket ID' }, 400);
-      let result = null;
-      if (ObjectId.isValid(id)) result = await db.collection('tickets').deleteOne({ _id: new ObjectId(id) });
-      if (!result || result.deletedCount === 0) result = await db.collection('tickets').deleteOne({ _id: id });
-      if (result && result.deletedCount > 0) return json({ success: true, message: 'Ticket deleted' });
+      const ticketFilter = ObjectId.isValid(id) ? { _id: new ObjectId(id) } : { _id: id };
+      const ticket = await db.collection('tickets').findOne(ticketFilter);
+      if (!ticket) return json({ error: 'Ticket not found' }, 404);
+      if (actor?.role !== 'MD') {
+        const sessionEmail = String(await resolveClientEmail(request) || '').trim().toLowerCase();
+        if (!sessionEmail || sessionEmail !== String(ticket.client_email || '').toLowerCase()) {
+          return json({ error: 'Only MD can delete.' }, 403);
+        }
+      }
+      const result = await db.collection('tickets').deleteOne(ticketFilter);
+      if (result.deletedCount > 0) {
+        await writeDeleteAudit(db, actor?.role === 'MD' ? actor : { email: ticket.client_email, name: 'client' }, {
+          collection: 'tickets',
+          target: id,
+          reason: deleteReason,
+        });
+        return json({ success: true, message: 'Ticket deleted' });
+      }
       return json({ error: 'Ticket not found' }, 404);
     }
 
     if (path === 'employees' || path === 'api/employees') {
-      const actor = await resolveActorRole(request);
-      if (actor.role !== 'MD') {
-        return json({ error: 'Only MD can delete employees.' }, 403);
-      }
       const id = searchParams.get('id');
       if (!id) return json({ error: 'Missing Employee ID' }, 400);
       const filter = ObjectId.isValid(id)
@@ -1833,9 +1878,11 @@ export async function DELETE(request, { params }) {
           active: false,
           deleted_at: new Date(),
           deleted_by: actor.email || actor.empId || 'MD',
+          delete_reason: deleteReason,
         },
       });
       if (!result.matchedCount) return json({ error: 'Employee not found' }, 404);
+      await writeDeleteAudit(db, actor, { collection: 'employees', target: id, reason: deleteReason });
       return json({ success: true, message: 'Employee login revoked.' });
     }
 
@@ -1846,16 +1893,16 @@ export async function DELETE(request, { params }) {
        if (!id) return json({ error: 'Missing Transaction ID' }, 400);
        if (!ObjectId.isValid(id)) return json({ error: 'Invalid Transaction ID' }, 400);
        await db.collection('finance_ledger').deleteOne({ _id: new ObjectId(id) });
+       await writeDeleteAudit(db, actor, { collection: 'finance_ledger', target: id, reason: deleteReason });
        return json({ success: true, message: 'Transaction Deleted' });
     }
 
     if (path === 'client-requests' || path === 'api/client-requests') {
-       const actor = await resolveActorRole(request);
-       if (!isGmActor(actor)) return json({ error: 'Only GM can delete bid support requests.' }, 403);
        const id = searchParams.get('id');
        if (!id) return json({ error: 'Missing Request ID' }, 400);
        if (!ObjectId.isValid(id)) return json({ error: 'Invalid Request ID' }, 400);
        await db.collection('client_requests').deleteOne({ _id: new ObjectId(id) });
+       await writeDeleteAudit(db, actor, { collection: 'client_requests', target: id, reason: deleteReason });
        return json({ success: true, message: 'Request Deleted Permanently' });
     }
 
@@ -1866,18 +1913,18 @@ export async function DELETE(request, { params }) {
        if (!id) return json({ error: 'Missing Dispatch ID' }, 400);
        if (!ObjectId.isValid(id)) return json({ error: 'Invalid Dispatch ID' }, 400);
        await db.collection('dispatches').deleteOne({ _id: new ObjectId(id) });
+       await writeDeleteAudit(db, actor, { collection: 'dispatches', target: id, reason: deleteReason });
        return json({ success: true, message: 'Dispatch Task Deleted' });
     }
 
     if (path === 'payments/requests' || path === 'api/payments/requests') {
-       const lead = await leadershipCaller(request);
-       if (!lead.ok) return json({ error: 'Sign in required.' }, 401);
        const id = searchParams.get('id');
        if (!id) return json({ error: 'Missing Request ID' }, 400);
        await db.collection('users').updateOne(
            { "pending_payments.id": id },
            { $pull: { pending_payments: { id: id } } }
        );
+       await writeDeleteAudit(db, actor, { collection: 'pending_payments', target: id, reason: deleteReason });
        return json({ success: true, message: 'Payment Request Cancelled' });
     }
 
@@ -2531,23 +2578,31 @@ export async function POST(request, { params }) {
         if (actor.designation === DESIGNATIONS.DOC_TEAM_TL) {
           return json({ error: 'Team Leads cannot create staff logins.' }, 403);
         }
+        if (actor.designation === DESIGNATIONS.BO_TL || actor.designation === DESIGNATIONS.BO_MEMBER) {
+          return json({ error: 'BO Team cannot create staff logins.' }, 403);
+        }
         if (isGmActor(actor) && designation === DESIGNATIONS.GM) {
-          return json({ error: 'GM can create TL and Member only.' }, 403);
+          return json({ error: 'GM cannot create another GM.' }, 403);
         }
 
         let teamId = null;
-        if (designation === DESIGNATIONS.DOC_TEAM_MEMBER) {
+        if (designation === DESIGNATIONS.DOC_TEAM_MEMBER || designation === DESIGNATIONS.BO_MEMBER) {
           teamId = String(body.team_id || '').trim();
+          const leadDesignation = designation === DESIGNATIONS.BO_MEMBER
+            ? DESIGNATIONS.BO_TL
+            : DESIGNATIONS.DOC_TEAM_TL;
           if (!teamId) return json({ error: 'Members must belong to a Team Lead (team_id).' }, 400);
           const tl = await db.collection('employees').findOne({ emp_id: teamId });
-          if (!tl || normalizeDesignation(tl.designation) !== DESIGNATIONS.DOC_TEAM_TL) {
-            return json({ error: 'team_id must be a Doc Team TL emp_id.' }, 400);
+          if (!tl || normalizeDesignation(tl.designation) !== leadDesignation) {
+            return json({ error: designation === DESIGNATIONS.BO_MEMBER
+              ? 'team_id must be a BO Team Lead emp_id.'
+              : 'team_id must be a Doc Team TL emp_id.' }, 400);
           }
         }
 
         await ensureUniqueEmpIds(db);
         const newEmpId = await allocateEmpId(db);
-        if (designation === DESIGNATIONS.DOC_TEAM_TL) teamId = newEmpId;
+        if (designation === DESIGNATIONS.DOC_TEAM_TL || designation === DESIGNATIONS.BO_TL) teamId = newEmpId;
 
         const newEmployee = {
             emp_id: newEmpId,

@@ -1002,6 +1002,31 @@ export default function ClientDashboard() {
     await approveWorkflowJob(job);
   };
 
+  const approveRevisedQuotation = async (job) => {
+    if (session?.user?.is_bypass) {
+      toast.error('Sign in with the client account to approve this quotation.');
+      return;
+    }
+    if (!canParticipate(userData)) {
+      toast.error(PLAN_BLOCK_MESSAGE);
+      return;
+    }
+    try {
+      const res = await fetch(`/api/workflow/jobs/${job._id}/client-quote-decision`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision: 'approve' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Approval failed');
+      toast.success('Revised quotation approved.');
+      fetchClientData(email);
+    } catch (e) {
+      toast.error(e.message);
+    }
+  };
+
   const uploadQuotationAndApprove = async () => {
     const job = quotationJob;
     if (!job) return;
@@ -1992,6 +2017,31 @@ if (userData && !session?.user?.is_bypass && gateStep !== 'billing' && userData.
                  )}
               </CardContent>
             </Card>
+
+            {!session?.user?.is_bypass && workflowJobs.some((job) => job.status === 'CLIENT_QUOTE_APPROVAL') && (
+              <Card className="tender-shadow border-t-4 border-t-amber-500">
+                <CardHeader>
+                  <CardTitle className="text-[#0A2647] text-lg">Review revised quotation</CardTitle>
+                  <CardDescription>Approve the quotation prepared for this bid. There is no reject step.</CardDescription>
+                </CardHeader>
+                <CardContent className="grid md:grid-cols-2 gap-4">
+                  {workflowJobs.filter((job) => job.status === 'CLIENT_QUOTE_APPROVAL').map((job) => (
+                    <CompactTenderCard
+                      key={job._id}
+                      job={{ ...job, display_status: 'Approve revised quotation' }}
+                      actions={[
+                        job.quotation_renovated && {
+                          label: 'View revised quotation',
+                          icon: 'eye',
+                          onClick: () => openClientWorkflowFile(job._id, 'quotation_renovated').catch((err) => toast.error(err.message)),
+                        },
+                        { label: 'Approve', variant: 'default', disabled: !planActive, onClick: () => approveRevisedQuotation(job) },
+                      ].filter(Boolean)}
+                    />
+                  ))}
+                </CardContent>
+              </Card>
+            )}
 
             <Dialog open={Boolean(quotationJob)} onOpenChange={(open) => { if (!open) { setQuotationJob(null); setQuotationFile(null); } }}>
               <DialogContent>

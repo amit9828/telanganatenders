@@ -8,6 +8,7 @@ function deskOf(token) {
   if (role === 'MD' || role === 'ADMIN') return 'md';
   if (designation === 'GM' || role === 'GM' || role === 'GENERAL_MANAGER') return 'gm';
   if (designation === 'DOC_TEAM_TL' || designation === 'TL' || role === 'TL') return 'tl';
+  if (designation === 'BO_TL' || designation === 'BO_MEMBER' || role === 'BO' || role === 'BO_TL' || role === 'BO_MEMBER') return 'bo';
   if (designation === 'DOC_TEAM_MEMBER' || role === 'EMPLOYEE' || token?.emp_id) return 'employee';
   if (token?.email) return 'client';
   return '';
@@ -57,6 +58,14 @@ export async function middleware(req) {
     return lock(NextResponse.next());
   }
 
+  if (pathname === '/bo' || pathname.startsWith('/bo/')) {
+    if (desk !== 'bo') {
+      const impersonation = await readImpersonation(req.cookies.get(IMPERSONATION_COOKIE)?.value);
+      if (!impersonationAllows(token, impersonation, 'bo', desk)) return home(req);
+    }
+    return lock(NextResponse.next());
+  }
+
   if (pathname === '/employee' || pathname.startsWith('/employee/')) {
     if (!authed || desk === 'client') return home(req);
     return lock(NextResponse.next());
@@ -82,6 +91,8 @@ export const config = {
     '/md/:path*',
     '/tl',
     '/tl/:path*',
+    '/bo',
+    '/bo/:path*',
     '/employee',
     '/employee/:path*',
   ],

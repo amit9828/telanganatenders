@@ -17,6 +17,7 @@ import {
 import { toast } from 'sonner';
 import { workflowFetch } from '@/components/workflow/api';
 import { mdDeleteCardAction } from '@/components/workflow/jobDocActions';
+import { askDeleteReason, withDeleteReason } from '@/lib/delete-reason';
 import { TRACKING_LABELS, currentTrackingStage, laterTrackingStages } from '@/lib/tracking-status';
 
 function clientGroupName(job) {
@@ -77,10 +78,11 @@ function SubmittedTrackingBoard({
 
   const deleteCard = async (job) => {
     const name = job.bid_no || job.title || 'this card';
-    if (!window.confirm(`Delete ${name}? It is removed from every board. This cannot be undone.`)) return;
+    const reason = askDeleteReason(`Delete ${name}? It is removed from every board. This cannot be undone.`);
+    if (reason === null) return;
     setBusyId(job._id);
     try {
-      await workflowFetch(`/api/workflow/jobs/${job._id}`, { method: 'DELETE' });
+      await workflowFetch(withDeleteReason(`/api/workflow/jobs/${job._id}`, reason), { method: 'DELETE' });
       onRemoveJob?.(job._id);
       toast.success('Card deleted.');
     } catch (e) {

@@ -8,6 +8,8 @@ import { Clock, FileText, Trash2, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import { staffHeaders, staffPdfHref, openWorkflowFile } from '@/components/workflow/api';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { workflowFetch } from '@/components/workflow/api';
 
 function fmtDate(value) {
   if (!value) return '—';
@@ -19,7 +21,17 @@ function clientLabel(job) {
   return job.parked_client_name || job.parked_client_email || 'Unassigned client';
 }
 
-export default function SuggestionBar({ jobs = [], pdfEmail, onRefresh, onPatchJob, onOpenReport }) {
+export default function SuggestionBar({
+  jobs = [],
+  pdfEmail,
+  onRefresh,
+  onPatchJob,
+  onOpenReport,
+  canAct = true,
+  canAssign = false,
+  members = [],
+  actorEmpId = '',
+}) {
   const [busyId, setBusyId] = useState('');
   const [sowByJob, setSowByJob] = useState({});
   const [quoteJob, setQuoteJob] = useState(null);
@@ -162,6 +174,7 @@ export default function SuggestionBar({ jobs = [], pdfEmail, onRefresh, onPatchJ
               {group.jobs.map((job) => {
                 const inputId = `sow-${job._id}`;
                 const selected = sowByJob[job._id];
+                const mayAct = canAct || String(job.bo_sow_assignee?.emp_id || '') === String(actorEmpId || '');
                 return (
                   <div
                     key={job._id}
@@ -172,6 +185,7 @@ export default function SuggestionBar({ jobs = [], pdfEmail, onRefresh, onPatchJ
                         <p className="text-[10px] font-mono font-bold text-amber-800 bg-amber-50 border border-amber-100 rounded px-1.5 py-0.5 inline-block">
                           {job.bid_no || 'No tender no'}
                         </p>
+                        {canAct && (
                         <Button
                           type="button"
                           size="sm"
@@ -183,6 +197,7 @@ export default function SuggestionBar({ jobs = [], pdfEmail, onRefresh, onPatchJ
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </Button>
+                        )}
                       </div>
                       <p className="mt-2 text-xs font-bold text-[#0A2647] line-clamp-2 leading-snug">
                         {job.title || 'Untitled tender'}
@@ -208,6 +223,32 @@ export default function SuggestionBar({ jobs = [], pdfEmail, onRefresh, onPatchJ
                       >
                         View Bid Report
                       </Button>
+                      {canAssign && (
+                        <Select onValueChange={async (assigned_emp_id) => {
+                          setBusyId(job._id);
+                          try {
+                            const data = await workflowFetch(`/api/workflow/jobs/${job._id}/advance`, {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ action: 'assign_sow', assigned_emp_id }),
+                            });
+                            if (data?.job) onPatchJob?.(data.job);
+                            toast.success('SOW assigned.');
+                          } catch (err) {
+                            toast.error(err.message);
+                          } finally {
+                            setBusyId('');
+                          }
+                        }}>
+                          <SelectTrigger className="h-7 text-[10px]"><SelectValue placeholder={job.bo_sow_assignee?.name || 'Assign SOW'} /></SelectTrigger>
+                          <SelectContent>
+                            {members.map((member) => (
+                              <SelectItem key={member.emp_id} value={member.emp_id}>{member.name}</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      )}
+                      {mayAct && (<>
                       <input
                         id={inputId}
                         type="file"
@@ -234,6 +275,7 @@ export default function SuggestionBar({ jobs = [], pdfEmail, onRefresh, onPatchJ
                       >
                         {busyId === job._id ? 'Sending…' : 'Send to Client'}
                       </Button>
+                      </>)}
                     </div>
                   </div>
                 );

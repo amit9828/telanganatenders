@@ -12,6 +12,7 @@ import { Key, LogIn, Pencil, Trash2, UserPlus } from 'lucide-react';
 import { DESIGNATION_LABELS, DESIGNATIONS, deskPathForStaff, loginAsLabel, resolveStaffDesignation } from '@/lib/designations';
 import { workflowFetch } from '@/components/workflow/api';
 import { openStaffBypass } from '@/lib/tab-handoff';
+import { askDeleteReason, withDeleteReason } from '@/lib/delete-reason';
 
 function isListedStaff(member) {
   if (!member || member.deleted === true || member.active === false) return false;
@@ -51,9 +52,10 @@ function StaffCard({ off, canManage, canDelete, canBypass, impersonate, onRefres
   };
 
   const remove = async () => {
-    if (!confirm(`Revoke login for ${off.name} (${off.emp_id})? They will not be able to sign in.`)) return;
+    const reason = askDeleteReason(`Revoke login for ${off.name} (${off.emp_id})? They will not be able to sign in.`);
+    if (reason === null) return;
     try {
-      await workflowFetch(`/api/employees?id=${encodeURIComponent(off._id || off.emp_id)}`, { method: 'DELETE' });
+      await workflowFetch(withDeleteReason(`/api/employees?id=${encodeURIComponent(off._id || off.emp_id)}`, reason), { method: 'DELETE' });
       toast.success('Login revoked. They can no longer sign in.');
       onRefresh?.();
     } catch (err) {
@@ -118,11 +120,13 @@ export default function TeamDirectoryPanel({ actorDesk, team = [], onRefresh, im
   const [form, setForm] = useState({ name: '', email: '', password: '', designation: actorDesk === 'md' ? 'GM' : 'DOC_TEAM_TL', team_id: '' });
   const listed = team.filter(isListedStaff);
   const tls = listed.filter((t) => resolveStaffDesignation(t) === DESIGNATIONS.DOC_TEAM_TL);
+  const boTls = listed.filter((t) => resolveStaffDesignation(t) === DESIGNATIONS.BO_TL);
   const gms = listed.filter((t) => resolveStaffDesignation(t) === DESIGNATIONS.GM);
   const members = listed.filter((t) => resolveStaffDesignation(t) === DESIGNATIONS.DOC_TEAM_MEMBER);
+  const boMembers = listed.filter((t) => resolveStaffDesignation(t) === DESIGNATIONS.BO_MEMBER);
   const allowed = useMemo(() => {
-    if (actorDesk === 'md') return ['GM', 'DOC_TEAM_TL', 'DOC_TEAM_MEMBER'];
-    if (actorDesk === 'gm') return ['DOC_TEAM_TL', 'DOC_TEAM_MEMBER'];
+    if (actorDesk === 'md') return ['GM', 'DOC_TEAM_TL', 'DOC_TEAM_MEMBER', 'BO_TL', 'BO_MEMBER'];
+    if (actorDesk === 'gm') return ['DOC_TEAM_TL', 'DOC_TEAM_MEMBER', 'BO_TL', 'BO_MEMBER'];
     return [];
   }, [actorDesk]);
   const canManage = actorDesk === 'md' || actorDesk === 'gm';
@@ -149,7 +153,13 @@ export default function TeamDirectoryPanel({ actorDesk, team = [], onRefresh, im
     const role = resolveStaffDesignation(member);
     if (actorDesk === 'md') return true;
     if (actorDesk === 'gm') {
-      return role === DESIGNATIONS.DOC_TEAM_TL || role === DESIGNATIONS.DOC_TEAM_MEMBER;
+      return role === DESIGNATIONS.DOC_TEAM_TL
+        || role === DESIGNATIONS.DOC_TEAM_MEMBER
+        || role === DESIGNATIONS.BO_TL
+        || role === DESIGNATIONS.BO_MEMBER;
+    }
+    if (actorDesk === 'bo') {
+      return role === DESIGNATIONS.BO_MEMBER;
     }
     if (actorDesk === 'tl') {
       // GET /api/employees already returns only this TL's roster.
@@ -174,7 +184,7 @@ export default function TeamDirectoryPanel({ actorDesk, team = [], onRefresh, im
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-lg"><Key className="w-4 h-4" /> Create login</CardTitle>
-            <CardDescription>Designation drives desk routing. Members must belong to one TL.</CardDescription>
+            <CardDescription>Designation drives desk routing. Members must belong to their team lead.</CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={create} className="space-y-3">
@@ -191,13 +201,15 @@ export default function TeamDirectoryPanel({ actorDesk, team = [], onRefresh, im
                   </SelectContent>
                 </Select>
               </div>
-              {form.designation === 'DOC_TEAM_MEMBER' && (
+              {(form.designation === 'DOC_TEAM_MEMBER' || form.designation === 'BO_MEMBER') && (
                 <div>
-                  <Label>Team Lead</Label>
+                  <Label>{form.designation === 'BO_MEMBER' ? 'BO Team Lead' : 'Team Lead'}</Label>
                   <Select value={form.team_id} onValueChange={(v) => setForm({ ...form, team_id: v })}>
-                    <SelectTrigger className="mt-1"><SelectValue placeholder="Select TL" /></SelectTrigger>
+                    <SelectTrigger className="mt-1"><SelectValue placeholder="Select lead" /></SelectTrigger>
                     <SelectContent>
-                      {tls.map((t) => <SelectItem key={t.emp_id} value={t.emp_id}>{t.name} ({t.emp_id})</SelectItem>)}
+                      {(form.designation === 'BO_MEMBER' ? boTls : tls).map((t) => (
+                        <SelectItem key={t.emp_id} value={t.emp_id}>{t.name} ({t.emp_id})</SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 </div>
@@ -235,6 +247,25 @@ export default function TeamDirectoryPanel({ actorDesk, team = [], onRefresh, im
               ))}
             </div>
           ))}
+          {boTls.map((tl) => (
+            <div key={tl.emp_id} className="space-y-2">
+              <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">BO Team · {tl.name}</p>
+              <StaffCard {...cardProps(tl)} />
+              {boMembers.filter((m) => m.team_id === tl.emp_id).map((off) => (
+                <div key={off._id || off.emp_id} className="pl-3 border-l-2 border-slate-200">
+                  <StaffCard {...cardProps(off)} />
+                </div>
+              ))}
+            </div>
+          ))}
+          {boMembers.filter((m) => !boTls.some((tl) => tl.emp_id === m.team_id)).length > 0 && (
+            <div className="space-y-2">
+              <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Unassigned BO members</p>
+              {boMembers.filter((m) => !boTls.some((tl) => tl.emp_id === m.team_id)).map((off) => (
+                <StaffCard key={off._id || off.emp_id} {...cardProps(off)} />
+              ))}
+            </div>
+          )}
           {members.filter((m) => !tls.some((tl) => tl.emp_id === m.team_id)).length > 0 && (
             <div className="space-y-2">
               <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Unassigned members</p>

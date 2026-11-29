@@ -271,18 +271,6 @@ export default function EmployeeDashboard() {
     toast.info('Edit mode active. Update details and click save.');
   };
 
-  const handleDeleteTenderDB = async (id) => {
-    if(!confirm("Are you sure you want to permanently delete this tender from the Live Portal?")) return;
-    try {
-      const res = await fetch(`/api/tenders/${id}`, { method: 'DELETE', credentials: 'include', headers: staffHeaders() });
-      if(res.ok) {
-        toast.success("Tender deleted successfully.");
-        setPublicTenders((prev) => prev.filter((row) => String(row._id || row.id) !== String(id)));
-      }
-      else { toast.error("Failed to delete tender."); }
-    } catch(e) { toast.error("Network error"); }
-  };
-
   const handleSuggestTender = async (tenderId, tenderTitle, tenderBidNo) => {
     const selectedClientEmail = suggestForm[tenderId];
     if(!selectedClientEmail) return toast.error("Please select a client to suggest this tender.");
@@ -352,15 +340,6 @@ export default function EmployeeDashboard() {
       } catch(e) { toast.error('Network Error while approving.'); }
   };
 
-  const deleteClientPermanently = async (clientEmail) => {
-      if (!confirm("🚨 WARNING: Are you sure you want to PERMANENTLY delete this client?")) return;
-      try {
-          const res = await fetch(`/api/users?email=${encodeURIComponent(clientEmail)}`, { method: 'DELETE' });
-          if (res.ok) { toast.success("Client and all data permanently wiped out!"); fetchLiveOperationsData(email); } 
-          else toast.error("Failed to delete client.");
-      } catch(e) { toast.error('Network Error while deleting.'); }
-  };
-
   const handleSyncDrive = async (clientEmail, companyName) => {
       toast.loading("Creating Google Drive Workspace...");
       try {
@@ -372,15 +351,6 @@ export default function EmployeeDashboard() {
           if(res.ok) { toast.success("Drive Synced & Created Successfully!"); fetchLiveOperationsData(email); } 
           else toast.error(data.error || "Drive Sync Failed.");
       } catch(e) { toast.error("Network Error."); }
-  };
-
-  // 🚀 RESTORED: GUEST QUERY RESOLVE FUNCTION
-  const resolveGuestQuery = async (id) => {
-      try {
-          await fetch(`/api/guest-queries?id=${id}`, { method: 'DELETE' });
-          toast.success("Guest query marked as resolved and removed!");
-          fetchLiveOperationsData(email);
-      } catch (e) { toast.error("Error updating query."); }
   };
 
   const submitTicketReply = async (ticket_id) => {
@@ -399,15 +369,6 @@ export default function EmployeeDashboard() {
       } catch(e) { toast.error('Error resolving ticket'); }
   };
 
-  const deleteTicket = async (ticket_id) => {
-      if(!confirm("Permanently delete this helpdesk conversation?")) return;
-      try {
-          const res = await fetch(`/api/tickets?id=${ticket_id}`, { method: 'DELETE' });
-          if(res.ok) { toast.success("Ticket deleted"); fetchLiveOperationsData(email); } 
-          else toast.error("Failed to delete");
-      } catch(e) { toast.error("Network error"); }
-  };
-
   const handleDispatchTask = async (e) => {
       e.preventDefault();
       if(!taskForm.target_id || !taskForm.subject || !taskForm.message) return toast.error("Fill all details to dispatch");
@@ -419,13 +380,6 @@ export default function EmployeeDashboard() {
               fetchLiveOperationsData(email); 
           } else toast.error('Failed to dispatch');
       } catch (err) { toast.error('Network Error.'); }
-  };
-
-  const deleteDispatch = async (id) => {
-      if(!confirm("Permanently delete this task?")) return;
-      setDispatches(prev => prev.filter(d => d._id !== id));
-      await fetch(`/api/dispatches?id=${id}`, { method: 'DELETE' });
-      toast.success("Deleted permanently.");
   };
 
   const handleGiveWarning = async (id) => {
@@ -1164,7 +1118,6 @@ return (
                           </div>
                           <div className="flex flex-col gap-2">
                              <Button variant="ghost" size="icon" onClick={() => handleEditTender(t)} className="text-blue-500 hover:text-blue-700 hover:bg-blue-50 h-8 w-8"><Pencil className="w-4 h-4" /></Button>
-                             <Button variant="ghost" size="icon" onClick={() => handleDeleteTenderDB(t._id || t.id)} className="text-red-400 hover:text-red-600 hover:bg-red-50 h-8 w-8"><Trash2 className="w-4 h-4" /></Button>
                           </div>
                         </div>
                         
@@ -1210,7 +1163,6 @@ return (
                              </div>
                              <div className="flex gap-2">
                                 <a href={`tel:${gq.phone}`} className="flex-1"><Button size="sm" className="w-full bg-purple-600 hover:bg-purple-700 h-8 text-xs"><PhoneCall className="w-3 h-3 mr-1"/> Call Lead</Button></a>
-                                <Button size="sm" onClick={() => resolveGuestQuery(gq._id)} variant="outline" className="border-slate-300 text-slate-600 hover:bg-slate-100 h-8 text-xs"><CheckCircle2 className="w-3 h-3 mr-1"/> Mark Resolved</Button>
                              </div>
                           </div>
                        ))}
@@ -1241,7 +1193,6 @@ return (
                                    </div>
                                    <div className="flex gap-2 items-center">
                                       <Badge className="bg-amber-100 text-amber-800 border-0 animate-pulse shrink-0">Action Required</Badge>
-                                      <Button variant="ghost" size="icon" onClick={() => deleteTicket(ticket._id)} className="h-6 w-6 p-0 text-red-400 hover:text-red-600 bg-white"><Trash2 className="w-3 h-3"/></Button>
                                    </div>
                                 </div>
                                 <div className="bg-amber-50 border border-amber-100 p-3 rounded-tr-xl rounded-br-xl rounded-bl-xl shadow-inner mb-4 mt-2">
@@ -1285,7 +1236,6 @@ return (
 
                                 <div className="shrink-0 flex items-center gap-3">
                                    <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">{new Date(ticket.created_at).toLocaleDateString()} - {ticket.replied_at ? new Date(ticket.replied_at).toLocaleDateString() : 'N/A'}</span>
-                                   <Button variant="ghost" size="icon" onClick={() => deleteTicket(ticket._id)} className="h-6 w-6 p-0 text-red-400 hover:text-red-600 bg-white border border-slate-200 shadow-sm"><Trash2 className="w-3 h-3"/></Button>
                                 </div>
                              </div>
                           ))}

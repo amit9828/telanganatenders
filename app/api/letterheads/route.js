@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { ObjectId } from 'mongodb';
 import { getDb } from '@/lib/db';
-import { requireDashboardStaff } from '@/lib/staff-auth';
+import { requireDashboardStaff, resolveActorRole } from '@/lib/staff-auth';
+import { buildDeleteAudit } from '@/lib/bo-team';
 import {
   isR2Configured,
   isValidPDFBuffer,
@@ -135,6 +136,8 @@ export async function POST(request) {
 export async function DELETE(request) {
   const auth = await requireDashboardStaff(request);
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+  const actor = await resolveActorRole(request);
+  if (actor.role !== 'MD') return NextResponse.json({ error: 'Only MD can delete.' }, { status: 403 });
 
   const id = (new URL(request.url).searchParams.get('id') || '').trim();
   if (!id || !ObjectId.isValid(id)) {
@@ -142,6 +145,12 @@ export async function DELETE(request) {
   }
 
   const db = await getDb();
+  const reason = String(new URL(request.url).searchParams.get('reason') || '').trim() || null;
   await db.collection(LETTERHEAD_COLLECTION).deleteOne({ _id: new ObjectId(id) });
+  await db.collection('delete_audit_log').insertOne({
+    ...buildDeleteAudit(actor, reason),
+    collection: LETTERHEAD_COLLECTION,
+    target: id,
+  }).catch(() => {});
   return NextResponse.json({ success: true });
 }

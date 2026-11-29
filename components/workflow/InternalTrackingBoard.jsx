@@ -12,15 +12,20 @@ import { toast } from 'sonner';
 import { Lock } from 'lucide-react';
 import { workflowFetch, openWorkflowFile } from '@/components/workflow/api';
 import { workflowDocActions, mdDeleteCardAction } from '@/components/workflow/jobDocActions';
+import { askDeleteReason, withDeleteReason } from '@/lib/delete-reason';
 import { canViewPrepFiles, prepLockLabel, viewerFromDesk } from '@/lib/prep-access';
+import { DESIGNATIONS, resolveStaffDesignation } from '@/lib/designations';
 
 const STATUS_LABEL = {
-  MD_CHECKLIST: 'MD Checklist',
+  QUOTATION_REVIEW: 'Quotation Review',
+  GM_QUOTE_APPROVAL: 'GM Quotation Approval',
+  CLIENT_QUOTE_APPROVAL: 'Client Quotation Approval',
+  MD_CHECKLIST: 'Checklist Upload (BO)',
   TL_ASSIGN: 'TL Assign',
   MAKER_PREP: 'Employee Prep',
   TL_QC: 'TL QC',
-  GM_QC: 'GM QC',
-  MD_SUBMIT: 'Ready to Submit',
+  GM_QC: 'Legacy GM QC',
+  MD_SUBMIT: 'Ready for BO Submission',
   AWAITING_RECEIPT: 'Awaiting Receipt',
 };
 
@@ -45,8 +50,8 @@ function partitionInternalJobs(jobs = [], desk, actorEmpId = '') {
     const ready = list.filter((job) => job.status === 'MD_SUBMIT' || job.status === 'AWAITING_RECEIPT');
     const team = list.filter((job) => MD_TEAM_STATUSES.includes(job.status));
     return [
-      { title: 'Waiting for MD Checklist', items: checklist },
-      { title: 'Ready to Submit', items: ready },
+      { title: 'Checklist with BO', items: checklist },
+      { title: 'Ready for BO submission', items: ready },
       { title: 'Pending at Team Members', items: [...team, ...unused([...checklist, ...ready, ...team])] },
     ];
   }
@@ -64,6 +69,17 @@ function partitionInternalJobs(jobs = [], desk, actorEmpId = '') {
     return [
       { title: 'Waiting for TL QC / Work Assigning', items: mine },
       { title: 'Pending at Team Members', items: unused(mine) },
+    ];
+  }
+
+  if (desk === 'bo') {
+    const checklist = list.filter((job) => job.status === 'MD_CHECKLIST');
+    const ready = list.filter((job) => job.status === 'MD_SUBMIT' || job.status === 'AWAITING_RECEIPT');
+    const docs = list.filter((job) => ['TL_ASSIGN', 'MAKER_PREP', 'TL_QC', 'GM_QC'].includes(job.status));
+    return [
+      { title: 'Checklist upload', items: checklist },
+      { title: 'Ready for submission', items: ready },
+      { title: 'In documentation', items: [...docs, ...unused([...checklist, ...ready, ...docs])] },
     ];
   }
 
@@ -90,6 +106,7 @@ function InternalTrackingBoard({
   onRemoveJob,
   jobs = [],
   actorEmpId = '',
+  actorIsBoTl = false,
 }) {
   const [checklistJob, setChecklistJob] = useState(null);
   const [checklistFile, setChecklistFile] = useState(null);
@@ -103,6 +120,9 @@ function InternalTrackingBoard({
   const [bounceSlots, setBounceSlots] = useState([]);
   const [bounceNote, setBounceNote] = useState('');
   const [busyId, setBusyId] = useState('');
+  const [submitterJob, setSubmitterJob] = useState(null);
+  const [submitterId, setSubmitterId] = useState('');
+  const boMembers = (team || []).filter((member) => resolveStaffDesignation(member) === DESIGNATIONS.BO_MEMBER);
 
   const applyResult = (job, data) => {
     if (data?.job) onPatchJob?.(data.job);
@@ -152,9 +172,10 @@ function InternalTrackingBoard({
 
   const deleteCard = (job) => {
     const name = job.bid_no || job.title || 'this card';
-    if (!window.confirm(`Delete ${name}? It is removed from every board. This cannot be undone.`)) return;
+    const reason = askDeleteReason(`Delete ${name}? It is removed from every board. This cannot be undone.`);
+    if (reason === null) return;
     return run(job, async () => {
-      await workflowFetch(`/api/workflow/jobs/${job._id}`, { method: 'DELETE' });
+      await workflowFetch(withDeleteReason(`/api/workflow/jobs/${job._id}`, reason), { method: 'DELETE' });
       toast.success('Card deleted.');
       return { archived: true };
     }, { remove: true });
@@ -259,11 +280,19 @@ function InternalTrackingBoard({
     const actions = [
       ...workflowDocActions(job, openFile, viewer),
     ];
-    if (desk === 'md' && job.status === 'MD_CHECKLIST') {
+    if (desk === 'bo' && job.status === 'MD_CHECKLIST') {
       actions.push({ label: 'Upload checklist + TL', variant: 'default', icon: 'upload', disabled: cardBusy, onClick: () => setChecklistJob(job) });
     }
-    if ((desk === 'tl' || desk === 'md') && job.status === 'TL_ASSIGN') {
+    if (desk === 'tl' && job.status === 'TL_ASSIGN') {
       actions.push({ label: 'Assign employee', variant: 'default', disabled: cardBusy, onClick: () => { setMakerId(''); setMakerJob(job); } });
+      actions.push({
+        label: cardBusy ? 'Taking…' : 'Do it myself',
+        disabled: cardBusy,
+        onClick: () => run(job, () => workflowFetch(`/api/workflow/jobs/${job._id}/advance`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'self_assign' }),
+        }), { optimistic: { status: 'MAKER_PREP', self_assigned: true, assigned_emp_id: actorEmpId } }),
+      });
     }
     if (desk === 'employee' && job.status === 'MAKER_PREP') {
       actions.push({
@@ -279,15 +308,26 @@ function InternalTrackingBoard({
         },
       });
     }
-    if (desk === 'tl' && job.status === 'TL_QC') {
+    if (desk === 'tl' && job.status === 'MAKER_PREP' && job.self_assigned && String(job.assigned_emp_id || '') === String(actorEmpId || '')) {
       actions.push({
-        label: cardBusy ? 'Sending…' : 'Pass to GM',
+        label: cardBusy ? 'Finishing…' : 'Documentation complete',
         variant: 'default',
         disabled: cardBusy,
         onClick: () => run(job, () => workflowFetch(`/api/workflow/jobs/${job._id}/advance`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'send_gm' }),
-        }), { optimistic: { status: 'GM_QC' } }),
+          body: JSON.stringify({ action: 'docs_complete' }),
+        }), { optimistic: { status: 'MD_SUBMIT' } }),
+      });
+    }
+    if (desk === 'tl' && job.status === 'TL_QC') {
+      actions.push({
+        label: cardBusy ? 'Finishing…' : 'Documentation complete',
+        variant: 'default',
+        disabled: cardBusy,
+        onClick: () => run(job, () => workflowFetch(`/api/workflow/jobs/${job._id}/advance`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'docs_complete' }),
+        }), { optimistic: { status: 'MD_SUBMIT' } }),
       });
       actions.push({
         label: 'Bounce',
@@ -311,7 +351,14 @@ function InternalTrackingBoard({
         onClick: () => openGmBounce(job),
       });
     }
-    if (desk === 'md' && job.status === 'MD_SUBMIT') {
+    if (desk === 'bo' && actorIsBoTl && (job.status === 'MD_SUBMIT' || job.status === 'AWAITING_RECEIPT')) {
+      actions.push({
+        label: 'Assign submitter',
+        disabled: cardBusy,
+        onClick: () => { setSubmitterId(''); setSubmitterJob(job); },
+      });
+    }
+    if (desk === 'bo' && job.status === 'MD_SUBMIT') {
       actions.push({
         label: cardBusy ? 'Submitting…' : 'Submit Tender',
         variant: 'default',
@@ -326,7 +373,7 @@ function InternalTrackingBoard({
         }, { optimistic: { status: 'AWAITING_RECEIPT' } }),
       });
     }
-    if (desk === 'md' && job.status === 'AWAITING_RECEIPT') {
+    if (desk === 'bo' && job.status === 'AWAITING_RECEIPT') {
       actions.push({
         label: cardBusy ? 'Uploading pack…' : 'Receipt + Drive',
         icon: 'upload',
@@ -566,6 +613,39 @@ function InternalTrackingBoard({
           <DialogFooter>
             <Button variant="outline" onClick={() => setBounceJob(null)}>Cancel</Button>
             <Button onClick={submitBounce} disabled={busyId === bounceJob?._id} className="bg-red-600 hover:bg-red-700">Bounce</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!submitterJob} onOpenChange={() => setSubmitterJob(null)}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Assign BO submitter</DialogTitle></DialogHeader>
+          <Select value={submitterId} onValueChange={setSubmitterId}>
+            <SelectTrigger><SelectValue placeholder="BO member" /></SelectTrigger>
+            <SelectContent>
+              {boMembers.map((member) => (
+                <SelectItem key={member.emp_id} value={member.emp_id}>{member.name} ({member.emp_id})</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSubmitterJob(null)}>Cancel</Button>
+            <Button
+              disabled={!submitterId || busyId === submitterJob?._id}
+              onClick={() => {
+                const job = submitterJob;
+                const assigned_emp_id = submitterId;
+                setSubmitterJob(null);
+                if (!job) return;
+                run(job, () => workflowFetch(`/api/workflow/jobs/${job._id}/advance`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ action: 'assign_bo_submitter', assigned_emp_id }),
+                }));
+              }}
+            >
+              Assign
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
